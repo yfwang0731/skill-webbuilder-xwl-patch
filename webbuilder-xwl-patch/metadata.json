@@ -3,7 +3,7 @@
   "name_en": "webbuilder-xwl-patch",
   "displayName": "webbuilder-xwl-patch",
   "author": "yfwang0731",
-  "version": "1.10.2",
+  "version": "1.10.3",
   "schema_version": "1.0",
   "description": "WebBuilder（wb）平台 .xwl 定义文件的处理与安全编辑：结构级 patch（只给值 / 子树，工具按设计器自己的算法重建整份文件）+ 格式校验 + 相对 git 基线的压平检测。",
   "core_capabilities": [
@@ -162,7 +162,12 @@
     "references/workflow-notes.md": "evidence"
   },
   "update_history": [
-        {
+    {
+      "version": "1.10.3",
+      "date": "2026-12-02",
+      "summary": "XWL 字符串内裸控制字符解析修复（patch）：无新子命令或参数。公共解析在续行换算后拒绝第一个实际对象字符串内的裸 CR、LF、CRLF、NUL，诊断含规范化坐标和修复动作；check ④ 由 warn/rc=0 改为 rc=1，edit 预演与实写候选在备份前 rc=2 且目标与备份不变。裸 Tab、JSON 转义、合法反斜杠续行、尾随逗号、宽容键值及合法首对象后的忽略尾部保持。"
+    },
+    {
       "version": "1.10.2",
       "date": "2026-11-26",
       "summary": "交付收口（patch）：变 1 处。patch 与 new --from-json 的 --slot-check 默认由 warn 改为 error，要保留旧行为加 --slot-check warn。只覆盖这两条写前检查，不覆盖 edit / expand，check ⑪ 不变。文档记录坐标键不足以窄修、checkOnly 无注册定义、设计器落点仍待项目侧；新文件用 new 与生成后结构校验，无基线时 diffguard 为跳过提示；SQL 整行删改走 patch 改 configs.sql；预演大 diff 先区分对象树变更与格式重排；清单复用 folders 条件，并补直接父级断言、insertKey 相邻键复核、工程外快照、寻址、执行入口和路径加问题种类对照。"

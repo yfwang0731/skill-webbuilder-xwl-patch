@@ -2,7 +2,7 @@
 name: webbuilder-xwl-patch
 slug: skill-webbuilder-xwl-patch
 displayName: webbuilder-xwl-patch
-version: 1.10.2
+version: 1.10.3
 license: MIT
 metadata:
   category: development-tools
@@ -170,6 +170,8 @@ hidden, children, roles, title, iconCls, inframe, pageLink
 
 > 磁盘形态与 5 条硬规则（**无 BOM** / **换行一致** / **续行符 `\`** 后不能有空白 / **末行不加** `\` /
 > 值里的 `"` 写成 `\"`、JS 用**单引号**）见 `references/faq.md` §一。
+> 续行换算后，第一个实际对象的字符串内若仍有裸 **CR / LF / CRLF / NUL**，公共解析会拒绝并报告
+> **规范化坐标**；裸 Tab 与 `\n` / `\r` / `\u0000` 转义仍合法。
 
 ### 2.2 单行源 vs 多行源（**决定性规则**）
 
@@ -390,6 +392,8 @@ python "$SKILL_ROOT/scripts/xwl.py" edit <file.xwl> --old-file old.txt --new-fil
 
 CLI 的真实契约是**核对期望次数**：实际出现次数必须等于 `--expect`。普通业务操作默认用
 `--expect 1` 并把锚点上下文扩到唯一；明确知道多处相同的受控替换才使用对应的 `--expect N`。
+写前候选由公共解析判定；替换后若在字符串内留下裸 CR / LF / CRLF / NUL，命令返回 `rc=2`，
+目标和已有备份都不动。已有坏源仍可用 `edit` 去掉多余空行或补成反斜杠续行来修复。
 
 > **两条路都禁止**用普通编辑器 / 通用 Edit 工具直接改 xwl —— 它们会写成裸 LF，破坏格式。
 

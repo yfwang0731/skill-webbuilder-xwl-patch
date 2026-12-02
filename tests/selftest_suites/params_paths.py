@@ -178,8 +178,128 @@ def _check_params_paths(tmp, node, failures, write) -> None:
     failures.extend(_request_identity_parser_cases())
     # beforeload_effective_keys 序2：直属 beforeload 的键集合计算（本块）
     failures.extend(_beforeload_parser_cases())
+    # xwl_string_controls：公共解析层拒绝字符串内裸 CR/LF/CRLF/NUL，并守兼容面
+    failures.extend(_xwl_string_control_cases(tmp))
     # 1.9.2：--list-fields 显式坏注册表降级、grid→store 静态关联、JS 真假引用共享提取器
     failures.extend(_check_param_binding_and_list_fields(tmp))
+
+
+def _xwl_string_control_cases(tmp):
+    """公共取值层：裸控制字符定位、首对象边界与既有宽容面的正反对照。"""
+    failures = []
+
+    def _reject(label, parser, text, kind):
+        try:
+            parser(text)
+        except Exception as exc:  # noqa: BLE001
+            message = str(exc)
+            missing = [part for part in (kind, "规范化坐标", "请") if part not in message]
+            if missing:
+                failures.append(
+                    "xwl_string_controls %s：诊断缺 %r，实得 %r"
+                    % (label, missing, message)
+                )
+        else:
+            failures.append("xwl_string_controls %s：公共解析未拒绝字符串内%s" % (label, kind))
+
+    _reject("值 LF", xwl.parse_xwl, '{"title":"a\nb"}', "裸 LF")
+    _reject("值 CR", xwl.parse_xwl, '{"title":"a\rb"}', "裸 CR")
+    _reject("值 CRLF", xwl.parse_xwl, '{"title":"a\r\nb"}', "裸 CRLF")
+    _reject("值 NUL", xwl.parse_xwl, '{"title":"a\x00b"}', "裸 NUL")
+    _reject("键 LF", xwl.parse_xwl, '{"ti\ntle":"a"}', "裸 LF")
+    _reject("宽容单引号", xwl.loader_parse, "{'title':'a\nb'}", "裸 LF")
+    _reject("坏首对象", xwl.loader_parse, '{"title":"a\nb"}{"title":"ok"}', "裸 LF")
+
+    leading = 'prefix\r\n{"title":"one\\\r\n\r\ntwo"}'
+    try:
+        xwl.parse_xwl(leading)
+    except Exception as exc:  # noqa: BLE001
+        message = str(exc)
+        expected_type = getattr(xwl, "XwlBareStringControlError", None)
+        if (
+            "裸 CRLF" not in message
+            or "第 2 行第 16 列" not in message
+            or expected_type is None
+            or not isinstance(exc, expected_type)
+        ):
+            failures.append(
+                "xwl_string_controls 前导规范化坐标/异常类型错误：%r；message=%r"
+                % (type(exc).__name__, message)
+            )
+    else:
+        failures.append("xwl_string_controls 前导内容下的裸 CRLF 未拒绝")
+
+    loader_path = os.path.join(tmp, "k15-tolerant-loader.xwl")
+    with open(loader_path, "wb") as stream:
+        stream.write(b"{'title':'one\\\r\n\r\ntwo'}")
+    try:
+        xwl.load_xwl(loader_path, loader=True)
+    except xwl.XwlLoadError as exc:
+        message = str(exc)
+        if "裸 CRLF" not in message or "第 1 行第 16 列" not in message or "请" not in message:
+            failures.append("xwl_string_controls load_xwl(loader=True) 丢失宽容诊断：%r" % message)
+    else:
+        failures.append("xwl_string_controls load_xwl(loader=True) 未拒绝宽容坏源")
+
+    accepted = {
+        "裸 Tab": ('{"title":"a\tb"}', "a\tb"),
+        "JSON 转义": (r'{"title":"a\n\r\t\u0000b"}', "a\n\r\t\x00b"),
+        "字符串外空行": ('{\r\n\r\n"title":"a"}', "a"),
+        "尾随逗号": ('{"title":"a",}', "a"),
+        "宽容键值": ("{title:'a',}", "a"),
+    }
+    for eol_name, eol in (("LF", "\n"), ("CRLF", "\r\n"), ("CR", "\r")):
+        accepted["合法续行 " + eol_name] = ('{"title":"a\\' + eol + 'b"}', "a\nb")
+        accepted["带续行符空行 " + eol_name] = (
+            '{"title":"a\\' + eol + "\\" + eol + 'b"}', "a\n\nb"
+        )
+    for label, (text, expected) in accepted.items():
+        try:
+            got = xwl.loader_parse(text)
+        except Exception as exc:  # noqa: BLE001
+            failures.append("xwl_string_controls 兼容面 %s 被误拒：%s" % (label, exc))
+            continue
+        if got != {"title": expected}:
+            failures.append(
+                "xwl_string_controls 兼容面 %s 的值应 %r，实得 %r"
+                % (label, {"title": expected}, got)
+            )
+
+    # 加载器只读第一个对象：合法首对象后的坏尾仍按既有契约忽略。
+    try:
+        tail = xwl.loader_parse('{"title":"ok"}{"title":"bad\nvalue"}')
+    except Exception as exc:  # noqa: BLE001
+        failures.append("xwl_string_controls 合法首对象后的坏尾不应参与首对象判定：%s" % exc)
+    else:
+        if tail != {"title": "ok"}:
+            failures.append("xwl_string_controls 首对象取值错误：%r" % (tail,))
+
+    # 引号/反斜杠奇偶：加载器对“反斜杠+真实换行”做全局替换，按既有契约逐值守住。
+    slash_cases = [
+        (1, "a\nb"),
+        (2, "a\\nb"),
+        (3, "a\\\nb"),
+    ]
+    for slash_count, expected in slash_cases:
+        source = '{"title":"a' + ("\\" * slash_count) + '\nb"}'
+        try:
+            got = xwl.parse_xwl(source)
+        except Exception as exc:  # noqa: BLE001
+            failures.append(
+                "xwl_string_controls %d 个反斜杠续行被误拒：%s" % (slash_count, exc)
+            )
+            continue
+        if got != {"title": expected}:
+            failures.append(
+                "xwl_string_controls %d 个反斜杠续行取值应 %r，实得 %r"
+                % (slash_count, {"title": expected}, got)
+            )
+
+    if failures:
+        return failures
+    print("[ok]  xwl_string_controls：裸 CR/LF/CRLF/NUL 在公共解析层拒绝并给规范化坐标；"
+          "Tab、转义、续行、宽容语法、尾随逗号及首对象边界保持")
+    return []
 
 
 def _request_identity_parser_cases():

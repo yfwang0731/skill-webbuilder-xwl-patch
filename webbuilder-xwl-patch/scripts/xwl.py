@@ -492,10 +492,12 @@ def loader_parse(text: str):
 
 
 def loader_parse_or_none(text: str):
-    """`loader_parse` 的**薄包装**：任何异常 ⇒ `None`（**不抛**），供 `check` 的 ④ 判"能不能读"。
+    """`loader_parse` 的**薄包装**：任何异常 ⇒ `None`（**不抛**）。
 
     ⚠️ 它里面**没有**解析逻辑，只是 try/except —— ⛔ 别在这里补归一化或补解析：
     两份实现一出现，就又回到"同一文件两套结论"的老路。
+    `check` 为保留可诊断的宽入口异常，直接调用 `loader_parse`；本包装供只需
+    "能不能读"布尔结论的调用方使用。
     """
     try:
         return loader_parse(text)
@@ -503,22 +505,123 @@ def loader_parse_or_none(text: str):
         return None
 
 
+_STRING_CONTROL_LABELS = {
+    "\x00": "裸 NUL",
+    "\r\n": "裸 CRLF",
+    "\r": "裸 CR",
+    "\n": "裸 LF",
+}
+
+_STRING_CONTROL_ACTIONS = {
+    "裸 NUL": r"请改用 `\u0000` 转义",
+    "裸 CR": r"请改用 `\r` 转义",
+    "裸 LF": r"请删除该裸换行，或改用 `\n` 转义",
+    "裸 CRLF": r"请删除该空行；若要保留换行，请在每行末写反斜杠续行",
+}
+
+
+class XwlBareStringControlError(ValueError):
+    """可诊断的裸 CR/LF/CRLF/NUL 错误，供宽容解析回退优先保留。"""
+
+
+def _preferred_parse_error(strict_error: Exception, wide_error: Exception | None) -> Exception:
+    """明确裸字符诊断优先；其余错误继续使用严格入口的首个异常。"""
+    if isinstance(wide_error, XwlBareStringControlError):
+        return wide_error
+    return strict_error
+
+
+def _normalized_position(text: str, offset: int) -> tuple[int, int]:
+    """返回 `loader_text` 换算后文本中的 1-based 行、列。"""
+    line = 1
+    column = 1
+    index = 0
+    while index < offset:
+        if text.startswith("\r\n", index):
+            line += 1
+            column = 1
+            index += 2
+        elif text[index] in "\r\n":
+            line += 1
+            column = 1
+            index += 1
+        else:
+            column += 1
+            index += 1
+    return line, column
+
+
+def _reject_bare_string_controls(t: str, object_start: int) -> None:
+    """拒绝第一个实际对象字符串内的裸 CR/LF/CRLF/NUL。
+
+    扫描发生在 `loader_text` 把合法物理续行换算成 `\\n` 之后，且边界只取
+    第一个由加载器规则读出的对象。诊断坐标以完整规范化文本为原点，避免把
+    前导内容丢掉；该坐标不冒充磁盘物理行号。
+    """
+    if object_start < 0:
+        return
+    decoder = json.JSONDecoder(
+        strict=False,
+        parse_constant=_reject_nonfinite,
+        parse_float=_finite_float,
+    )
+    try:
+        _value, relative_end = decoder.raw_decode(t[object_start:])
+    except Exception:  # noqa: BLE001
+        # 既有解析错误由 json.loads 原样报告；这里只负责给可解析对象补充控制字符诊断。
+        return
+
+    in_string = False
+    escaped = False
+    for relative_index, char in enumerate(t[object_start:object_start + relative_end]):
+        if not in_string:
+            if char == '"':
+                in_string = True
+            continue
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\":
+            escaped = True
+            continue
+        if char == '"':
+            in_string = False
+            continue
+        kind = _STRING_CONTROL_LABELS.get(char)
+        if (
+            char == "\r"
+            and relative_index + 1 < relative_end
+            and t[object_start + relative_index + 1] == "\n"
+        ):
+            kind = _STRING_CONTROL_LABELS["\r\n"]
+        if kind is None:
+            continue
+        offset = object_start + relative_index
+        line, column = _normalized_position(t, offset)
+        raise XwlBareStringControlError(
+            "字符串内出现%s（规范化坐标：续行换算后第 %d 行第 %d 列）；%s"
+            % (kind, line, column, _STRING_CONTROL_ACTIONS[kind])
+        )
+
+
 def parse_xwl(text: str):
-    """按加载器规则解析 xwl。
+    """按加载器规则解析 xwl，并拒绝第一个实际对象字符串内的裸 CR/LF/NUL。
 
     注意 `strict=False`：加载器用的是 org.json，它**允许字符串里出现裸控制字符**
-    （未转义的换行/Tab 也照收），而 Python 的 `json` 默认会报
-    `Invalid control character`。不带这个参数会对合法文件误报。
+    中的 Tab，而 Python 的 `json` 默认会报 `Invalid control character`。Java
+    边界实测同时确认裸 CR、LF、NUL 会被 org.json 拒绝，故 `parse_xwl` 在解析前
+    于公共取值层显式拒绝这三类；合法物理续行先由 `loader_text` 换算，不误拒。
 
     另注意 `_strip_trailing_commas`：org.json 还**接受尾随逗号**（`{"a":1,}`），
     解析前先按「字符串感知」规则归一掉它，使 ④ 与加载器的宽容面一致（详见该函数）。
     """
-    t = loader_text(text)
+    t = _strip_trailing_commas(loader_text(text))
     i = t.find("{")
     if i < 0:
         raise ValueError("文件里找不到 `{` —— 不是 xwl 内容（空文件或纯文本）")
     # ④ 对齐加载器宽容面：org.json 接受尾随逗号 ⇒ 解析前先归一（只删字符串外的尾随逗号）。
-    return json.loads(_strip_trailing_commas(t[i:]), strict=False,
+    _reject_bare_string_controls(t, i)
+    return json.loads(t[i:], strict=False,
                       parse_constant=_reject_nonfinite,
                       parse_float=_finite_float)
 
@@ -816,9 +919,10 @@ def load_xwl(path: str, loader: bool = False):
     而"重排/写回一个文件"与"只读地看它"是两件事：加载器能读**不等于**可以安全重排
     （缩进/转义/数字形态都可能被改写）⇒ 必须逐个命令显式开，写盘路径本段一律不开。
 
-    ⚠️ **报错文案保持"第一次 `parse_xwl` 的错"**：宽容面也失败时抛的仍是 strict 那次的异常
-    （`raise ... from exc`），否则同一份坏文件在 `params`／`dump` 上的 `rc=2` 文案会变 ——
-    那违反本段"除'原本读不了、现在能读'之外输出逐字节不变"的约束。
+    ⚠️ **报错文案一般保持"第一次 `parse_xwl` 的错"**：宽容面也失败且未命中可诊断的
+    裸字符串控制字符时，抛的仍是 strict 那次异常。只有宽入口产生
+    `XwlBareStringControlError` 才优先保留它，否则 `dump` 会丢失裸字符类型、
+    规范坐标与修复动作；其余历史错误文案保持不变。
     """
     text, has_bom = read_xwl_text(path)
     try:
@@ -828,8 +932,12 @@ def load_xwl(path: str, loader: bool = False):
             raise XwlLoadError("无法按加载器规则解析 %s：%s" % (os.path.basename(path), exc)) from exc
         try:
             return text, has_bom, loader_parse(text)
-        except Exception:  # noqa: BLE001
-            raise XwlLoadError("无法按加载器规则解析 %s：%s" % (os.path.basename(path), exc)) from exc
+        except Exception as wide_exc:  # noqa: BLE001
+            shown = _preferred_parse_error(exc, wide_exc)
+            cause = wide_exc if shown is wide_exc else exc
+            raise XwlLoadError(
+                "无法按加载器规则解析 %s：%s" % (os.path.basename(path), shown)
+            ) from cause
 
 
 # --------------------------------------------------------------------------- #
@@ -1197,13 +1305,10 @@ def node_check_many(node: str, codes: list) -> list:
 # check
 # --------------------------------------------------------------------------- #
 def bare_nul_in_strings(text: str) -> int:
-    """字符串字面量里出现**裸 NUL**（`\x00`）的处数。
+    """统计字符串字面量里的裸 NUL（`\x00`），供定点回归使用。
 
-    为什么单独查：工具刻意用 `json.loads(..., strict=False)`（org.json 允许字符串内裸换行/Tab），
-    于是**裸 NUL 会被放行**、`check` 报 ALL OK；而 org.json 的 `JSONTokener` 有 `Unterminated string`
-    分支、其 `next()` 对**真实 NUL 与 EOF 都返回 0** ⇒ 框架加载会失败 —— 属"工具放行、框架拒绝"的
-    **假阴性**。⚠️ 证据等级：**高置信未直证**（来自字节码字符串 + 机制推理，**未实机跑 Java**）。
-    写成 `\u0000` 的**转义**不算（那是对的做法）。
+    公共解析现已直接拒绝裸 NUL，`check` 不再走“只告警、仍 rc=0”的分支。
+    写成 `\u0000` 的转义不算；真实 NUL 的拒绝边界由 Java 加载器实测确认。
     """
     n = 0
     in_str = False
@@ -1751,10 +1856,16 @@ def cmd_check(args) -> int:
         except Exception as exc:  # noqa: BLE001
             # 宽容面（加载器接受、`json` 拒绝的那几类）由**公共入口** `loader_parse` 负责，
             #   `check`／`params`／`dump` 共用同一份 ⇒ 三条命令不可能再对同一文件给出两套结论。
-            #   ⚠️ `exc` 必须仍是**第一次** `parse_xwl` 的错 ⇒ 纯坏文件的 ④ 文案逐字不变。
+            #   ⚠️ 一般仍用第一次 `parse_xwl` 的错；只有宽入口命中明确的裸字符串
+            #      控制字符异常时才优先保留，避免丢类型、坐标和修复动作。
             #   ⚠️ 这里调的是 `loader_parse`（内部**最后仍交回 `parse_xwl` 取值**）—— 所以把
             #      `parse_xwl` 收严/改坏时，④ 会跟着红，不会被宽容面救活。
-            wide = loader_parse_or_none(text)
+            wide_exc = None
+            try:
+                wide = loader_parse(text)
+            except Exception as candidate_exc:  # noqa: BLE001
+                wide_exc = candidate_exc
+                wide = None
             if wide is not None:
                 obj = wide
             elif not text.strip():
@@ -1764,7 +1875,8 @@ def cmd_check(args) -> int:
             elif _TEMPLATE_RE.search(text):
                 errors.append("④ 疑似设计器模板 / 含模板变量（结构位有 `#{…}`），本就不是可加载页面")
             else:
-                errors.append(f"④ 加载器等价解析失败: {exc}")
+                shown = _preferred_parse_error(exc, wide_exc)
+                errors.append(f"④ 加载器等价解析失败: {shown}")
 
         # ⑥ 事件 JS 语法
         events: list[tuple[str, str]] = []
@@ -1901,14 +2013,6 @@ def cmd_check(args) -> int:
             elif 9 in checks and obj is not None:
                 print(f"  [ok]   ⑩ configs 值类型：{cfg_n_nodes} 个节点、0 个非字符串值")
             print("  -> OK")
-        n_nul = bare_nul_in_strings(text)
-        if n_nul:
-            print(f"  [warn] 字符串里含 {n_nul} 处**裸 NUL**（`\\x00`）：多数 JSON 解析器"
-                  f"（含框架用的 org.json）会拒绝，请转义成 `\\u0000`")
-            print("         ⚠️ 证据等级：**高置信未直证** —— 依据是 `org/json/JSONTokener.class` 的 "
-                  "`Unterminated string` 分支、以及 `next()` 对 NUL 与 EOF 都返回 0 的机制推理，"
-                  "**未实机跑 Java**")
-            print("         本项**只告警、不进 rc**（工具自身按 `strict=False` 解析，会放行）")
         for w in eol_warns:
             print(f"  [warn] {w}")
         for w in itemid_warns:

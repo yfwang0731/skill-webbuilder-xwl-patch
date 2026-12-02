@@ -359,6 +359,189 @@ def _check_basics(tmp, node, failures, write) -> None:
     #   判据文本逐字未改，只换了宿主。
     _check_basics_tail(tmp, failures)
 
+def _xwl_string_control_cli_cases(tmp):
+    """裸空行候选在 check/dump/edit/patch 四入口同判，且拒写不改目标与备份。"""
+    failures = []
+    script = os.path.join(SKILL_ROOT, "scripts", "xwl.py")
+
+    def _cli(*args):
+        return _cap_run([sys.executable, script, *args], timeout=120)
+
+    def _bytes(path):
+        with open(path, "rb") as stream:
+            return stream.read()
+
+    bad_controls = {
+        "lf": b'{"title":"a\nb"}',
+        "cr": b'{"title":"a\rb"}',
+        "crlf": b'{"title":"a\r\nb"}',
+        "nul": b'{"title":"a\x00b"}',
+    }
+    for label, payload in bad_controls.items():
+        path = os.path.join(tmp, "k15-control-%s.xwl" % label)
+        with open(path, "wb") as stream:
+            stream.write(payload)
+        result = _cli("check", path, "--no-js")
+        output = (result.stdout or "") + (result.stderr or "")
+        kind = {"lf": "裸 LF", "cr": "裸 CR", "crlf": "裸 CRLF", "nul": "裸 NUL"}[label]
+        if (result.returncode != 1 or kind not in output or "规范化坐标" not in output
+                or "ALL OK" in output or "Traceback" in output):
+            failures.append(
+                "xwl_string_controls check %s 应 rc=1/%s/规范化坐标/无 traceback：rc=%r\n%s"
+                % (label, kind, result.returncode, output)
+            )
+        result = _cli("dump", path)
+        output = (result.stdout or "") + (result.stderr or "")
+        if result.returncode != 2 or kind not in output or "Traceback" in output:
+            failures.append(
+                "xwl_string_controls dump %s 应 rc=2/%s/无 traceback：rc=%r\n%s"
+                % (label, kind, result.returncode, output)
+            )
+
+    tolerant_bad = {
+        "single": (b"{'title':'one\\\r\n\r\ntwo'}", 1),
+        "unquoted": (b'{title:"one\\\r\n\r\ntwo"}', 1),
+        "leading": (b'prefix\r\n{"title":"one\\\r\n\r\ntwo"}', 2),
+    }
+    for label, (payload, line) in tolerant_bad.items():
+        path = os.path.join(tmp, "k15-tolerant-diagnostic-%s.xwl" % label)
+        with open(path, "wb") as stream:
+            stream.write(payload)
+        for command, expected_rc in (("check", 1), ("dump", 2)):
+            args = (command, path) if command == "dump" else (command, path, "--no-js")
+            result = _cli(*args)
+            output = (result.stdout or "") + (result.stderr or "")
+            required = ("裸 CRLF", "规范化坐标", "第 %d 行第 16 列" % line, "请")
+            if (
+                result.returncode != expected_rc
+                or any(part not in output for part in required)
+                or "Expecting property name" in output
+                or "Traceback" in output
+            ):
+                failures.append(
+                    "xwl_string_controls %s %s 未保留宽容诊断/精确坐标：rc=%r\n%s"
+                    % (label, command, result.returncode, output)
+                )
+
+    malformed = os.path.join(tmp, "k15-tolerant-other-error.xwl")
+    with open(malformed, "wb") as stream:
+        stream.write(b"{'title':}")
+    result = _cli("check", malformed, "--no-js")
+    output = (result.stdout or "") + (result.stderr or "")
+    if result.returncode != 1 or "line 1 column 2" not in output or "裸 " in output:
+        failures.append(
+            "xwl_string_controls 其他宽容语法错误未保持严格入口首错契约：rc=%r\n%s"
+            % (result.returncode, output)
+        )
+
+    target = os.path.join(tmp, "k15-edit-control.xwl")
+    old_file = os.path.join(tmp, "k15-edit-old.txt")
+    new_file = os.path.join(tmp, "k15-edit-new.txt")
+    original = b'{"title":"one\\\r\ntwo"}'
+    old = b"one\\\r\ntwo"
+    new = b"one\\\r\n\r\ntwo"
+    for path, payload in ((target, original), (old_file, old), (new_file, new)):
+        with open(path, "wb") as stream:
+            stream.write(payload)
+
+    cases = [
+        ("dry-run 无备份", ("edit", target, "--old-file", old_file, "--new-file", new_file,
+                            "--expect", "1", "--dry-run", "--no-js"), False),
+        ("实写无备份", ("edit", target, "--old-file", old_file, "--new-file", new_file,
+                        "--expect", "1", "--backup", "--no-js"), True),
+    ]
+    for label, args, expect_no_bak in cases:
+        before_entries = set(os.listdir(tmp))
+        result = _cli(*args)
+        output = (result.stdout or "") + (result.stderr or "")
+        after_entries = set(os.listdir(tmp))
+        bak_exists = os.path.basename(target) + ".bak" in after_entries
+        if (result.returncode != 2 or _bytes(target) != original
+                or "候选不可解析" not in output or "裸 CRLF" not in output
+                or "Traceback" in output or (expect_no_bak and bak_exists)
+                or (not expect_no_bak and after_entries != before_entries)):
+            failures.append(
+                "xwl_string_controls edit %s 应 rc=2、目标/目录不变且候选诊断可读：rc=%r\n%s"
+                % (label, result.returncode, output)
+            )
+
+    bak = target + ".bak"
+    rotated = bak + ".k15-control"
+    bak_payload = b"existing-bak"
+    rotated_payload = b"existing-rotated"
+    with open(bak, "wb") as stream:
+        stream.write(bak_payload)
+    with open(rotated, "wb") as stream:
+        stream.write(rotated_payload)
+    before_entries = set(os.listdir(tmp))
+    result = _cli("edit", target, "--old-file", old_file, "--new-file", new_file,
+                  "--expect", "1", "--backup", "--no-js")
+    output = (result.stdout or "") + (result.stderr or "")
+    after_entries = set(os.listdir(tmp))
+    if (result.returncode != 2 or _bytes(target) != original
+            or _bytes(bak) != bak_payload or _bytes(rotated) != rotated_payload
+            or before_entries != after_entries or "候选不可解析" not in output):
+        failures.append(
+            "xwl_string_controls edit 既有备份/轮换副本应逐字节且存在性不变：rc=%r\n%s"
+            % (result.returncode, output)
+        )
+
+    repairable = os.path.join(tmp, "k15-repairable.xwl")
+    repair_old = os.path.join(tmp, "k15-repair-old.txt")
+    repair_new = os.path.join(tmp, "k15-repair-new.txt")
+    repair_bad = b'{"title":"one\\\r\n\r\ntwo"}'
+    repair_good = b'{"title":"one\\\r\ntwo"}'
+    repair_counted = b'{"title":"one\\\r\n\\\r\ntwo"}'
+    with open(repairable, "wb") as stream:
+        stream.write(repair_bad)
+    with open(repair_old, "wb") as stream:
+        stream.write(b"one\\\r\n\r\n")
+    with open(repair_new, "wb") as stream:
+        stream.write(b"one\\\r\n")
+    result = _cli("edit", repairable, "--old-file", repair_old, "--new-file", repair_new,
+                  "--expect", "1", "--no-js")
+    output = (result.stdout or "") + (result.stderr or "")
+    if result.returncode != 0 or _bytes(repairable) != repair_good:
+        failures.append("xwl_string_controls edit 修复既有坏源失败：rc=%r\n%s"
+                        % (result.returncode, output))
+    else:
+        result = _cli("check", repairable, "--no-js")
+        output = (result.stdout or "") + (result.stderr or "")
+        if result.returncode != 0 or "ALL OK" not in output:
+            failures.append("xwl_string_controls 修复后的源未通过 check：rc=%r\n%s"
+                            % (result.returncode, output))
+        with open(repair_old, "wb") as stream:
+            stream.write(b"one\\\r\n")
+        with open(repair_new, "wb") as stream:
+            stream.write(b"one\\\r\n\\\r\n")
+        result = _cli("edit", repairable, "--old-file", repair_old, "--new-file", repair_new,
+                      "--expect", "1", "--no-js")
+        output = (result.stdout or "") + (result.stderr or "")
+        if result.returncode != 0 or _bytes(repairable) != repair_counted:
+            failures.append("xwl_string_controls edit 不能写入合法的带续行符空行：rc=%r\n%s"
+                            % (result.returncode, output))
+
+    patch_target = os.path.join(tmp, "k15-patch-control.xwl")
+    ops = os.path.join(tmp, "k15-patch-control-ops.json")
+    patch_bad = b'{"title":"a\nb"}'
+    with open(patch_target, "wb") as stream:
+        stream.write(patch_bad)
+    with open(ops, "w", encoding="utf-8", newline="\n") as stream:
+        json.dump([{"op": "set", "path": ["title"], "value": "fixed"}], stream)
+    result = _cli("patch", patch_target, "--ops", ops, "--no-js")
+    output = (result.stdout or "") + (result.stderr or "")
+    if (result.returncode != 2 or _bytes(patch_target) != patch_bad
+            or "裸 LF" not in output or "Traceback" in output):
+        failures.append("xwl_string_controls patch 对坏源应受控 rc=2 且字节不变：rc=%r\n%s"
+                        % (result.returncode, output))
+
+    if failures:
+        return failures
+    print("[ok]  xwl_string_controls：check/dump/edit/patch 同判；预演、实写、"
+          "既有备份和轮换副本均不改，既有坏源可经 edit 修复")
+    return []
+
+
 @_cap
 def _check_basics_tail(tmp, failures) -> None:
     """`_check_basics` 的尾部（有界下沉，判据文本逐字未改）。
@@ -435,21 +618,7 @@ def _check_basics_tail(tmp, failures) -> None:
     else:
         print("[ok]  调用点：expand/patch/new 三命令各调用 equivalent ≥1 次（行为级探针）")
 
-    # ---- `check` 对裸 NUL 的**集成面**守卫（调用点级）----
-    # 起因：既有断言只直接调 `bare_nul_in_strings`，删掉 `cmd_check` 里整段
-    # 裸 NUL 逻辑仍全绿（实测）。命令级断言：裸 NUL 文件 `check` 必须输出「裸 NUL」且 rc=0。
-    _b2 = os.path.join(tmp, "k15nul.xwl")
-    with open(_b2, "wb") as _f:
-        _f.write(b'{"x":"a\x00b"}')
-    _r2 = _cap_run([sys.executable, os.path.join(SKILL_ROOT, "scripts", "xwl.py"), "check",
-                    _b2, "--no-js"], timeout=120)
-    _o2 = (_r2.stdout or "") + (_r2.stderr or "")
-    if _r2.returncode != 0 or "裸 NUL" not in _o2:
-        failures.append("check 未在集成面报出裸 NUL：rc=%s、含「裸 NUL」=%s"
-                        "（删掉 cmd_check 里那段裸 NUL 逻辑应让它红）"
-                        % (_r2.returncode, "裸 NUL" in _o2))
-    else:
-        print("[ok]  集成面：裸 NUL 文件 check 输出「裸 NUL」且 rc=0（命令级）")
+    failures.extend(_xwl_string_control_cli_cases(tmp))
 
     # ---- 断言：`itemids --name` 的 ops 草稿必须是合法 JSON ----
     # 落点错标的更正：`--suggest` 走的是"整表 json.dumps"，一直合法；
