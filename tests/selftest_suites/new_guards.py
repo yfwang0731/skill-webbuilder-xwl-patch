@@ -407,6 +407,195 @@ def _registry_single_load_cases(tmp):
           "（rc 基线 2/0/0）、身份变更重读、一次上下文多入口共用、field_types/normalname union 未丢")
     return []
 
+def _style_lex_cases() -> list:
+    """代码可读性扫描器：词法阳性对照、定向负例与保守跳过（纯函数口径）。"""
+    fail: list = []
+    wide = "".join("foo%02d();" % n for n in range(21))
+    long_concat = "var s = '" + "x" * 60 + "' + '" + "y" * 60 + "' + '" + "z" * 60 + "';"
+    for_line = "for (var i = 0; i < n; i++) { total += i; } // " + "k" * 120
+    sql_long = ("SELECT a.ID, CASE WHEN a.X = 1 THEN 'A' ELSE 'B' END AS T, b.NAME "
+                "FROM TABLE_A a LEFT JOIN TABLE_B b ON a.ID = b.AID WHERE a.DEL = 0 ORDER BY a.ID, b.NAME, a.DEL")
+    sql_nofrom = "SELECT 1 " + "+ 1 " * 60
+    clean = (
+        ("client", "app.grid1.store.load();"),
+        ("client", "return value || '';"),
+        ("client", "if (a) {\n  b();\n}\n"),
+        ("client", "var s = \"if (a) b(); c();\";\nfoo(s);"),
+        ("client", "var t = `x ${ a ? `if (b) c; ${d}` : 1 } y;`;\nfoo(t);"),
+        ("client", "foo(); // a; b; c;\n/* x; y;\n z; */\nbar();"),
+        ("client", "var o = { if: 1, else: 2 };\nuse(o.if, o.else);"),
+        ("client", "x.if(1);"),
+        ("client", "for (var i = 0; i < n; i++) {\n  s += i;\n}"),
+        ("client", "for (var i = 0; i < n; i++) { s += i; }"),
+        ("client", "var r = /a;b/g;\nfoo(r);"),
+        ("client", "var q = a / 2;"),
+        ("client", "if (!a) return;\nfoo();"),
+        ("client", "if (a) return b;   // 行尾注释\nfoo();"),
+        ("client", "for (var i = 0; i < n; i++) {\n  if (!a[i]) continue;\n  go(a[i]);\n}"),
+        ("client", "if (a) {\n  x();\n} else if (b) {\n  y();\n} else {\n  z();\n}"),
+        ("client", "var a = 1;\n" + long_concat),
+        ("client", "go();\n" + for_line),
+        ("tag", "{ [k]: function(){ a(); b(); }, x: 1 }"),
+        ("tag", "{\n beforeedit: function(e) {\n  a();\n  b();\n },\n afteredit: function(e) {\n  c();\n }\n}"),
+        ("tag", "{ \"beforeedit\": 1 }"),
+        ("sql", "SELECT * FROM T WHERE ID = {?ID?}"),
+        ("sql", "SELECT a.ID\nFROM T a\nWHERE a.ID = 1"),
+        ("sql", sql_nofrom),
+        ("sql", "-- " + sql_long + "\nSELECT 1 FROM DUAL"),
+        ("server", "if (!a) {\n  return;\n}\nfoo();"),
+    )
+    for kind, code in clean:
+        got, _sk = xwl.style_scan_code(code, kind)
+        if got:
+            fail.append("词法阳性对照应零违规（%s）：%r → %s"
+                        % (kind, code[:50], [v["rule"] for v in got]))
+    skipped = (
+        ("client", "var s = 'abc;\nif (a) b();"),
+        ("client", "if (a) { b();\nc();"),
+        ("client", "var t = `abc ${x;\nif (a) b();"),
+        ("client", "foo(1;\nif (a) b();"),
+        ("client", "a();} b();\nif (a) b();"),
+    )
+    for kind, code in skipped:
+        got, sk = xwl.style_scan_code(code, kind)
+        if got or not sk:
+            fail.append("未闭合引号/括号/模板须保守跳过：%r → skipped=%s %s"
+                        % (code[:40], sk, [v["rule"] for v in got]))
+    negative = (
+        ("单行两语句", "client", "app.a.show();app.b.hide();", {"single-line-multi-stmt"}),
+        ("单行块内两语句", "client", "if(a){b();c();}", {"single-line-multi-stmt"}),
+        ("并列两控制块", "client", "if(a){b()}if(c){d()}", {"single-line-multi-stmt"}),
+        ("var 并列", "client", "var a = 1; var b = 2;", {"single-line-multi-stmt"}),
+        ("serverScript 三调用", "server", "a();b();c();", {"single-line-multi-stmt"}),
+        ("renderer 函数体", "client", "function(v){var x=1;return x;}", {"single-line-multi-stmt"}),
+        ("handler 单行", "client", "foo();bar();", {"single-line-multi-stmt"}),
+        ("多行内压缩行", "client", "var a = 1;\n" + wide + "\nreturn a;", {"compressed-line"}),
+        ("同行无括号 if", "client", "if (a) b();\nfoo();", {"braceless-if"}),
+        ("换行无括号 if", "client", "if (a)\n  b();\nfoo();", {"braceless-if"}),
+        ("else 无括号", "client", "if (a) {\n  b();\n} else\n  c();", {"braceless-if"}),
+        ("else 同行两分支", "client", "if (a) b(); else c();",
+         {"single-line-multi-stmt", "braceless-if"}),
+        ("早退后接第二句", "client", "if (a) return; foo();",
+         {"single-line-multi-stmt", "braceless-if"}),
+        ("早退带 else", "client", "if (a) return;\nelse foo();", {"braceless-if"}),
+        ("早退不独立成行", "client", "go(); if (a) return;\nfoo();", {"braceless-if"}),
+        ("else if 早退", "client", "if (a) {\n  x();\n} else if (b) return;\nfoo();", {"braceless-if"}),
+        ("服务端早退零豁免", "server", "if (!a) return;\nfoo();", {"braceless-if"}),
+        ("服务端 continue 零豁免", "server", "while (x) {\n  if (a) continue;\n  go();\n}", {"braceless-if"}),
+        ("嵌套无括号", "client", "if (a)\n  if (b) c();\nfoo();", {"braceless-if"}),
+        ("tagEvents 单行多方法", "tag",
+         "{beforeedit: function(){a();}, afteredit: function(){b();}}", {"single-line-multi-stmt"}),
+        ("tagEvents 方法体单行多语句", "tag",
+         "{\n beforeedit: function(e){ a(); b(); }\n}", {"single-line-multi-stmt"}),
+        ("tagEvents 方法体无括号 if", "tag",
+         "{\n beforeedit: function(e) {\n  if (a) b();\n  c();\n }\n}", {"braceless-if"}),
+        ("单行复杂 SQL", "sql", sql_long, {"single-line-complex-sql"}),
+        ("单行复杂 SQL 带注释", "sql", sql_long + " -- tail", {"single-line-complex-sql"}),
+    )
+    for label, kind, code, want in negative:
+        got, sk = xwl.style_scan_code(code, kind)
+        rules = {v["rule"] for v in got}
+        if rules != want:
+            fail.append("定向负例「%s」规则集应为 %s，实得 %s（skipped=%s）"
+                        % (label, sorted(want), sorted(rules), sk))
+            continue
+        for v in got:
+            if not (isinstance(v.get("line"), int) and v["line"] >= 1
+                    and 0 < len(v.get("excerpt", "")) <= 80 and v.get("fp")):
+                fail.append("违规记录缺行号/摘录(≤80)/指纹：「%s」%r" % (label, v))
+                break
+    got, _sk = xwl.style_scan_code("go();\n" + wide + "\nstop();", "client")
+    if [v["line"] for v in got if v["rule"] == "compressed-line"] != [2]:
+        fail.append("compressed-line 行号应为字段内 L2：%r" % [(v["rule"], v["line"]) for v in got])
+    got, _sk = xwl.style_scan_code("\n\nif (a) b();\nfoo();\n", "client")
+    if [v["line"] for v in got if v["rule"] == "braceless-if"] != [3]:
+        fail.append("braceless-if 行号应按原字段物理行（含前导空行）= L3：%r" % got)
+    for operator in ("&&", "||", "??", "in", "instanceof"):
+        hits, skipped = xwl.style_scan_code(f"x {operator} /a;b/;", "client")
+        if hits or skipped:
+            fail.append(f"F1 正则二元运算符 {operator}：{hits} {skipped}")
+    for operator in ("typeof", "void", "delete", "return"):
+        hits, skipped = xwl.style_scan_code(f"{operator} /a;b/.test(y);", "client")
+        if hits or skipped:
+            fail.append(f"F1 正则前置 token {operator}：{hits} {skipped}")
+    for label, source, expected in (
+        ("F1", "var ok = x && /a;b/.test(y);", []),
+        ("F4", "{ x: 1, a: function(){ foo(); bar(); } }", ["single-line-multi-stmt"]),
+        ("F5", "{ a: function(){ if (x) return; } }", ["braceless-if"]),
+        ("F5", "{ a: function(){\n if (x) return;\n } }", []),
+        ("F7", "{a:function(){x();},b:function(){y();},c:function(){z();}}", ["single-line-multi-stmt"]),
+    ):
+        hits, skipped = xwl.style_scan_code(source, "client" if label == "F1" else "tag")
+        if [hit["rule"] for hit in hits] != expected or skipped:
+            fail.append(f"{label} 规则或计数不符：{source!r} {hits} {skipped}")
+    hits, skipped = xwl.style_scan_code("-- note\n" + sql_long, "sql")
+    if skipped or len(hits) != 1 or hits[0]["line"] != 2 or not hits[0]["excerpt"].startswith("SELECT"):
+        fail.append(f"F6 SQL 前导注释行号或摘录不符：{hits} {skipped}")
+    regex = "/a;b/"
+    prefixes = [f"var ok = x {op} " for op in ("+", "-", "*", "%", "&", "|", "^", "<")]
+    prefixes += ["var ok = ~", "throw ", "yield ", "await ", "new ", "do ", "of "]
+    for prefix in prefixes:
+        hits, skipped = xwl.style_scan_code(prefix + regex + ";", "client")
+        if hits or skipped:
+            fail.append(f"F1-ADJ 正则前置上下文 {prefix!r}：{hits} {skipped}")
+    hits, skipped = xwl.style_scan_code("if(x){go();}\nelse /a;b/.test(x);", "client")
+    if skipped or [hit["rule"] for hit in hits] != ["braceless-if"]:
+        fail.append(f"F1-ADJ else 正则只应保留无花括号告警：{hits} {skipped}")
+    hits, skipped = xwl.style_scan_code("switch(x){ case /a;b/: go(); }", "client")
+    if hits or skipped:
+        fail.append(f"F1-ADJ case 后的正则解析异常：{hits} {skipped}")
+    for source in ("(a + b) / c / d", "a / b / c", "a++ / b / c", "a-- / b / c"):
+        hits, skipped = xwl.style_scan_code(source, "client")
+        if hits or (skipped and not source.startswith("(")):
+            fail.append(f"F1-ADJ 普通除法或自增自减识别异常：{source!r} {hits} {skipped}")
+
+    for source, expected in (
+        (sql_long.replace("CASE", "/* c1\nc2 */ CASE", 1), 1),
+        ("/* c1\nc2 */\n" + sql_long, 3),
+        (sql_long.replace("FROM", "\nFROM", 1), None),
+        (sql_long.replace("CASE", "/* c1\nc2 */\nCASE", 1), None),
+    ):
+        hits, skipped = xwl.style_scan_code(source, "sql")
+        expected_rows = [] if expected is None else [("single-line-complex-sql", expected)]
+        if skipped or [(hit["rule"], hit["line"]) for hit in hits] != expected_rows or (
+                hits and not hits[0]["excerpt"].startswith("SELECT")):
+            fail.append(f"F6-ADJ 块注释或真正换行处理不符：{source!r} {hits} {skipped}")
+    return fail
+
+
+def _style_collect_cases(tmp) -> list:
+    """统一字段收集器：四类字段、tagEvents、注册表 [js] 键与 serverScript 类别。"""
+    fail: list = []
+    page = {"title": "t", "children": [
+        {"type": "button", "expanded": False, "children": [],
+         "configs": {"itemId": "btn", "renderer": "r();", "handler": "h();", "validator": "v();",
+                     "text": "if (a) b();", "myScript": "m();"},
+         "events": {"click": "c();", "tagEvents": "{ x: function(){ y(); } }"}},
+        {"type": "dataprovider", "expanded": False, "children": [],
+         "configs": {"itemId": "dp", "serverScript": "s();", "sql": "SELECT 1", "totalSql": "SELECT 2"}},
+    ]}
+    reg = {"children": [{"id": "button", "general": {"design": True, "xtype": "button"},
+                         "configs": {"itemId": {"type": "string"},
+                                     "myScript": {"type": "js"}},
+                         "events": {}}]}
+    ctl = os.path.join(tmp, "sty_collect_controls.json")
+    with open(ctl, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(reg, fh, ensure_ascii=False)
+    base = {(f["section"], f["field"]): f["cls"] for f in xwl.style_collect_fields(page, None)}
+    want = {("events", "click"): "client", ("events", "tagEvents"): "tag",
+            ("configs", "renderer"): "client", ("configs", "handler"): "client",
+            ("configs", "validator"): "client", ("configs", "serverScript"): "server",
+            ("configs", "sql"): "sql", ("configs", "totalSql"): "sql"}
+    if base != want:
+        fail.append("字段收集器默认覆盖面不符：多出 %s / 缺少 %s"
+                    % (sorted(set(base.items()) - set(want.items())),
+                       sorted(set(want.items()) - set(base.items()))))
+    withreg = {(f["section"], f["field"]): f["cls"] for f in xwl.style_collect_fields(page, ctl)}
+    if withreg.get(("configs", "myScript")) != "client" or ("configs", "text") in withreg:
+        fail.append("注册表 [js] 键应并入且非 [js] 键不并入：%s" % sorted(withreg))
+    return fail
+
+
 def _check_new_guards(tmp, node, failures, write) -> None:
     """新近落地、**尚无守卫**的行为点 —— **薄壳**（按判据族拆分，行为逐字未变）。
 
@@ -438,6 +627,8 @@ def _check_new_guards(tmp, node, failures, write) -> None:
     failures.extend(_request_completion_cases(tmp))
     # 1.9.2 folders_parent_index：folders 检查目标/传入目录与其直接父索引的链接
     failures.extend(_check_folders_direct_parent_index(tmp))
+    failures.extend(_style_lex_cases())
+    failures.extend(_style_collect_cases(tmp))
 
 
 def _new_slot_gate_cases(tmp):

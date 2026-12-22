@@ -70,8 +70,11 @@ python "$SKILL_ROOT/scripts/xwl.py" schema module       --controls <工程>/wb/s
 var data = app.get();                      // 取查询参数
 var sql = "";
 if (!Wb.isEmpty(data.BIZ_TYPE)) {
-  if (data.BIZ_TYPE == '1') sql += " AND BIZ_KIND IN ('A','B','C') ";
-  else                      sql += " and t.BIZ_CODE={?BIZ_TYPE?} ";
+  if (data.BIZ_TYPE == '1') {
+    sql += ' AND BIZ_KIND IN (\'A\',\'B\',\'C\') ';
+  } else {
+    sql += ' AND t.BIZ_CODE={?BIZ_TYPE?} ';
+  }
 }
 request.setAttribute('sql', sql);          // ← 注意：名字就叫 sql
 ```

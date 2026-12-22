@@ -109,3 +109,5 @@ fixture 里放的是 `{"configs": {"itemId": "dup"}}`；而 `_iter_controls` **�
 并行派发与超时边界见 [workflow-notes-guards-maintenance.md](workflow-notes-guards-maintenance.md) §七。
 
 **依据层单件字符上限**：按 `metadata.layers` 动态枚举 `evidence`，单件超过 8 000 字符即点名判红。起因是每份依据件按需读取的成本须有界；8 000 取自约 5 000 tokens × 1.61 字符/token = 8 050，向下取整，参考 agentskills.io 与 Microsoft Learn 的 500 行口径。规格层不受此阈值约束。
+
+可读性检查覆盖事件、内置和注册表指定的 JS 字段及 SQL 字段。写侧比较改动前后的字段与违规，单行既有问题按恶化判定。检查侧显式启用时核对整个文件。

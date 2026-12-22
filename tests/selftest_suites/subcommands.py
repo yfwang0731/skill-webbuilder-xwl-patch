@@ -681,6 +681,7 @@ def _check_events_and_expand(tmp, failures) -> None:
     failures.extend(_check_document_and_cli_contracts(tmp))
     failures.extend(_check_document_contract_phrase_set())
     _check_subcommands_tail(tmp, failures)
+    failures.extend(_check_style_cli(tmp))
 
 def _check_folders_index_validation(tmp):
     """folders_index_validation：`folders` 的**分层校验与应检枚举面**（挂在 subcommands 第 14 组同一块内）。
@@ -1280,6 +1281,42 @@ def _check_document_contract_phrase_set():
     print("[ok]  contract_phrase_set degraded_registry/parser_layers/write_failure_stages/backup_requirement/reserved_itemid_policy/edit_eol_boundary：旧句负例消失，"
           "解析分层、四写入阶段、操作前副本、槽位边界和 edit EOL 分工均有正向断言")
     return []
+
+
+def _check_style_cli(tmp):
+    failures = []
+    root = os.path.join(SKILL_ROOT, "examples")
+    samples = sorted(name for name in os.listdir(root) if name.startswith("ops-") and name.endswith(".json"))
+    if len(samples) != 9:
+        failures.append(f"预期 9 份可读性样板，实得 {len(samples)}")
+    for index, sample in enumerate([None, *samples]):
+        dest = os.path.join(tmp, f"style-fixture-{index}.xwl")
+        kind = "sql" if sample is None else "page"
+        commands = [["new", dest, "--kind", kind]]
+        if sample is not None:
+            commands.append(["patch", dest, "--ops", os.path.join(root, sample)])
+        for argv in commands:
+            rc, out, err = _run_cli(argv + ["--style-check", "error", "--no-js"])
+            if rc or "style(" in out or "style(" in err:
+                failures.append(f"风格夹具 {sample or kind} {argv[0]} rc={rc}：{out} {err}")
+
+    page = os.path.join(tmp, "style-check.xwl")
+    obj = {"children": [{"type": "button", "configs": {"itemId": "fixture"},
+                        "events": {"click": "a();b();"}}]}
+    with open(page, "w", encoding="utf-8", newline="") as target:
+        target.write(xwl.dumps_designer(obj, 1, "\n"))
+    for mode, expected in ((None, 0), ("warn", 0), ("error", 1)):
+        argv = ["check", page, "--no-js", "--strict"]
+        if mode is not None:
+            argv += ["--style-check", mode]
+        rc, out, err = _run_cli(argv)
+        if rc != expected or ("style(single-line-multi-stmt)" in out) != (mode is not None):
+            failures.append(f"check style {mode} rc={rc}：{out} {err}")
+    rc, out, err = _run_cli(["check", page, page, "--no-js", "--style-check", "error",
+                              "--controls", os.path.join(tmp, "style-missing-controls.json")])
+    if rc != 2 or out.count("[FAIL] style(single-line-multi-stmt)") != 2:
+        failures.append(f"check style 多文件与坏注册表优先级 rc={rc}：{out} {err}")
+    return failures
 
 
 @_cap

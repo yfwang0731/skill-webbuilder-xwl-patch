@@ -392,3 +392,5 @@ Wb.each(Wb.getModified(app.<grid>).destroy, function (row) { /* 删除 */ });
 ### 5.4 四条最容易踩的
 
 > 四条易踩的完整说明见 [js-api.md](js-api.md) 与契约 `test-prompts.json`。
+
+JS 字符串优先使用单引号。分支使用花括号。客户端独立成行、没有 `else` 的纯单句早退可省略花括号。

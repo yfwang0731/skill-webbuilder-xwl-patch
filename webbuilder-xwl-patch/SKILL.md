@@ -2,7 +2,7 @@
 name: webbuilder-xwl-patch
 slug: skill-webbuilder-xwl-patch
 displayName: webbuilder-xwl-patch
-version: 1.10.3
+version: 1.11.0
 license: MIT
 metadata:
   category: development-tools
@@ -77,8 +77,8 @@ WebBuilder 的页面与查询定义都写在 `.xwl` 里。它**看起来像 JSON
 | 分页、业务 Top N、自管分页、`totalSql` 与 SQL 投影 | [`references/sql-fragments.md`](references/sql-fragments.md) §六 |
 | 处理注册键重名 / `@itemId#N` 寻址 | [`references/faq.md`](references/faq.md)「附录：itemId 命名规范与重名处置」 |
 | 出问题了（按症状查） | 第五章 + [`references/faq.md`](references/faq.md) |
-| **动手前**扫一遍"别这么干" | [`references/anti-patterns.md`](references/anti-patterns.md) —— 23 条，标了哪些是**静默**的 |
-| **交活前**逐条过 | 第六章 + [`references/checklist.md`](references/checklist.md) —— 40 项 |
+| **动手前**扫一遍"别这么干" | [`references/anti-patterns.md`](references/anti-patterns.md) —— 25 条，标了哪些是**静默**的 |
+| **交活前**逐条过 | 第六章 + [`references/checklist.md`](references/checklist.md) —— 42 项 |
 | 换控件 / 不知道用哪个 / 该挂哪里 | [`references/controls.md`](references/controls.md) |
 | 定布局：面板该多高、列宽与列网格、`region` 拉伸、工具条挂法 | [`references/layout.md`](references/layout.md) |
 | 值映射：`keyName` vs `renderer`、多选三路来源、值往返与存储格式 | [`references/value-mapping.md`](references/value-mapping.md) |
@@ -444,6 +444,8 @@ python "$SKILL_ROOT/scripts/xwl.py" diffguard <改过的文件或目录> --stric
 | `dump` | 按加载器规则解析后美化输出 |
 | `sql` / `events` | 抽取 SQL 文本 / 导出事件 JS |
 
+可选 `--style-check` 不计入这十项。`patch`、`new`、`edit` 默认提示本次新增的可读性问题，`error` 拒写，`off` 跳过并留痕；`check` 按需使用 `warn` 或 `error`。
+
 > **参数与全部选项看 `--help`**（与实现同源，不会过期）。
 > 每个命令各自的**边界与警告**（换行回退、`--indent`、退出码…）写在用到它的那一节，这里不重复。
 
@@ -483,7 +485,7 @@ python "$SKILL_ROOT/scripts/xwl.py" diffguard <改过的文件或目录> --stric
 
 ## 六、改完的自检清单
 
-**40 项**清单（改已有文件 33 项 + 新建文件 7 项）在 `references/checklist.md` ——
+**42 项**清单（改已有文件 35 项 + 新建文件 7 项）在 `references/checklist.md` ——
 交活前逐条过一遍。按主题分了七组，**与 `references/anti-patterns.md` 的分组对齐**（七组 ↔ 反模式组的对照表在 `references/checklist.md` 开头）。
 
 > 其中最容易跳过、后果最重的三条：① 多行源**绝不能**压成一行（改完用 `diffguard` 精确、

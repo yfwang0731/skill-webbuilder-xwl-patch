@@ -79,6 +79,8 @@
     "claims": [
       {"id": "skill.faq_count", "doc": "SKILL.md", "regex": "\\*\\*(\\d+)\\s*条\\*\\*高频问题", "binding": "faq.count", "label": "SKILL §八 FAQ 条数"},
       {"id": "faq.first_block_count", "doc": "references/faq.md", "regex": "(?m)^\\*\\*(\\d+)\\s*条按四组归类\\*\\*", "binding": "faq.count", "label": "FAQ 首段「按四组归类」条数"},
+      {"id": "skill.index_anti_patterns_count", "doc": "SKILL.md", "regex": "anti-patterns\\.md\\) —— (\\d+) 条", "binding": "anti_patterns.count", "label": "SKILL 索引反模式条数"},
+      {"id": "skill.index_checklist_count", "doc": "SKILL.md", "regex": "checklist\\.md\\) —— (\\d+) 项", "binding": "checklist.count", "label": "SKILL 索引清单项数"},
       {"id": "skill.checklist_count", "doc": "SKILL.md", "regex": "\\*\\*(\\d+)\\s*项\\*\\*清单", "binding": "checklist.count", "label": "SKILL §九 清单项数"},
       {"id": "skill.ref_checklist_count", "doc": "SKILL.md", "regex": "改完自检清单\\*\\*：(\\d+) 项", "binding": "checklist.count", "label": "SKILL 参考清单的清单项数"},
       {"id": "readme.faq_count", "doc": "README.md", "regex": "faq\\.md\\s+#\\s*(\\d+)\\s*条", "binding": "faq.count", "label": "README 的 FAQ 条数"},

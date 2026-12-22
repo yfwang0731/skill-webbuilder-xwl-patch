@@ -107,6 +107,8 @@ python "$SKILL_ROOT/scripts/xwl.py" diffguard page.xwl                          
 | `edit <file> --old-file O --new-file N` | 文本级安全替换（**例外**手段） |
 | `dump` / `sql` / `events` | 解析后美化输出 / 抽 SQL / 导出事件 JS |
 
+可选 `--style-check` 不计入这十项。`patch`、`new`、`edit` 默认提示本次新增的可读性问题，`error` 拒写，`off` 跳过并留痕；`check` 按需使用 `warn` 或 `error`。
+
 ## 目录结构
 
 ```
@@ -117,7 +119,9 @@ webbuilder-xwl-patch/
 ├── metadata.json             # 能力与边界声明（SkillHub 打包 / 平台评测读它）
 ├── test-prompts.json         # 典型 prompt（供 skill 评估用）
 ├── examples/                 # 可直接跑的最小示例（示例 .xwl 由 new 现场生成）
-├── references/               # 参考材料（每份的条数与作用见 SKILL.md 首页那张索引表）
+├── references/               # 参考材料
+│   ├── anti-patterns.md      # 25 条反模式
+│   └── checklist.md          # 42 项自检
 └── scripts/
     └── xwl.py                # 全部子命令（纯标准库，零依赖）
 ```

@@ -474,8 +474,262 @@ def _check_patch_contract(tmp, node, failures, write) -> None:
     pc_fail.extend(_check_slot_gate(tmp))
     pc_fail.extend(_check_slot_diagnostic_paths(tmp))
     pc_fail.extend(_check_configs_path_guard(tmp))
+    pc_fail.extend(_style_patch_switch_cases(tmp, node))
+    pc_fail.extend(_style_patch_isolation_cases(tmp))
     if pc_fail:
         failures.extend(pc_fail)
+
+
+def _sty_page(children):
+    return {"hidden": False, "children": children, "roles": {}, "title": "t",
+            "iconCls": "", "inframe": "", "pageLink": ""}
+
+
+def _sty_btn(iid, click=None, **cfg):
+    node = {"configs": dict({"itemId": iid, "text": iid}, **cfg), "expanded": False,
+            "children": [], "type": "button"}
+    if click is not None:
+        node["events"] = {"click": click}
+    return node
+
+
+def _style_patch_switch_cases(tmp, node):
+    """`patch` 写前可读性门禁：开关三档、拒写字节、零额外输出与保守顺序。"""
+    fail: list = []
+    seq = [0]
+
+    def mk(children):
+        seq[0] += 1
+        path = os.path.join(tmp, "sty_patch_%d.xwl" % seq[0])
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(xwl.dumps_designer(_sty_page(children), 1, "\n"))
+        return path
+
+    def go(path, ops, *flags):
+        seq[0] += 1
+        opath = os.path.join(tmp, "sty_ops_%d.json" % seq[0])
+        with open(opath, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(ops, fh, ensure_ascii=False)
+        return _run_cli(["patch", path, "--ops", opath, "--no-js"] + list(flags))
+
+    def sl(out):
+        return [ln for ln in out.splitlines() if "style" in ln]
+
+    def warns(out):
+        return [ln for ln in out.splitlines() if ln.startswith("[warn] style(")]
+
+    def set_click(iid, value):
+        return [{"op": "set", "path": ["@" + iid, "events", "click"], "value": value}]
+
+    bad_line = "a();b();"
+    page = mk([_sty_btn("btn1", "ok();")])
+    rc, out, err = go(page, set_click("btn1", bad_line))
+    got = warns(out)
+    if rc != 0 or len(got) != 1 or "single-line-multi-stmt" not in got[0]:
+        fail.append("默认 warn：新增单行多语句应 rc=0 且恰 1 条结构化 [warn]：rc=%s %s" % (rc, sl(out)))
+    else:
+        for need in ("@btn1", "children[0]", "events.click", "L1", "a();b();"):
+            if need not in got[0]:
+                fail.append("[warn] 缺结构化要素 %r：%s" % (need, got[0]))
+        summary = [ln for ln in out.splitlines() if ln.startswith("[warn] style 汇总")]
+        if len(summary) != 1 or "净新增 1" not in summary[0] or "--style-check error" not in summary[0]:
+            fail.append("默认 warn 须附一行汇总（净新增计数＋error 预告）：%s" % summary)
+    if bad_line not in open(page, encoding="utf-8").read():
+        fail.append("warn 档应照常写盘")
+
+    page = mk([_sty_btn("btn1", "ok();")])
+    before = open(page, "rb").read()
+    for extra in ([], ["--dry-run"]):
+        rc, out, err = go(page, set_click("btn1", bad_line), "--style-check", "error", "--backup", *extra)
+        if (rc != 1 or open(page, "rb").read() != before or os.path.exists(page + ".bak")
+                or "[FAIL] style(single-line-multi-stmt)" not in out):
+            fail.append("error 档（%s）应 rc=1、目标与 .bak 不动、打 [FAIL] style：rc=%s %s"
+                        % (extra or "写盘", rc, sl(out)))
+    rc, out, err = go(page, set_click("btn1", bad_line), "--style-check", "warn", "--dry-run")
+    if rc != 0 or open(page, "rb").read() != before or len(warns(out)) != 1:
+        fail.append("warn 档 --dry-run 应同判告警、rc=0、不写盘：rc=%s %s" % (rc, sl(out)))
+    rc, out, err = go(page, set_click("btn1", bad_line), "--style-check", "off")
+    if rc != 0 or warns(out) or not any(ln.startswith("[note]") and "style" in ln and "off" in ln
+                                         for ln in out.splitlines()):
+        fail.append("off 档应跳过扫描并留 [note] 痕迹：rc=%s %s" % (rc, sl(out)))
+
+    page = mk([_sty_btn("btn1", "ok();")])
+    rc_a, out_a, err_a = go(page, [{"op": "set", "path": ["title"], "value": "t2"}])
+    page2 = mk([_sty_btn("btn1", "ok();")])
+    rc_b, out_b, err_b = go(page2, [{"op": "set", "path": ["title"], "value": "t2"}],
+                            "--style-check", "warn")
+    if sl(out_a) or sl(out_b) or err_a or err_b or rc_a or rc_b:
+        fail.append("干净 patch 不得有任何 style 输出且 stderr 为空：%s %s %r" % (sl(out_a), sl(out_b), err_a))
+
+    if node:
+        page = mk([_sty_btn("btn1", "ok();")])
+        before = open(page, "rb").read()
+        opath = os.path.join(tmp, "sty_ops_syntax.json")
+        with open(opath, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(set_click("btn1", "a();b(;"), fh)
+        rc, out, err = _run_cli(["patch", page, "--ops", opath, "--node", node, "--style-check", "error"])
+        if rc != 1 or open(page, "rb").read() != before or sl(out):
+            fail.append("⑥ 语法错应先于风格判定拒写（rc=1、无 style 行）：rc=%s %s" % (rc, sl(out)))
+    return fail
+
+
+def _style_patch_isolation_cases(tmp):
+    """`patch` 增量隔离：未改字段跳过、净新增多重集、恶化判定与双配对适配。"""
+    fail: list = []
+    seq = [0]
+
+    def mk(children):
+        seq[0] += 1
+        path = os.path.join(tmp, "sty_iso_%d.xwl" % seq[0])
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(xwl.dumps_designer(_sty_page(children), 1, "\n"))
+        return path
+
+    def go(path, ops, *flags):
+        seq[0] += 1
+        opath = os.path.join(tmp, "sty_iso_ops_%d.json" % seq[0])
+        with open(opath, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(ops, fh, ensure_ascii=False)
+        return _run_cli(["patch", path, "--ops", opath, "--no-js"] + list(flags))
+
+    def sl(out):
+        return [ln for ln in out.splitlines() if "style" in ln]
+
+    def warns(out):
+        return [ln for ln in out.splitlines() if ln.startswith("[warn] style(")]
+
+    def set_click(iid, value):
+        return [{"op": "set", "path": ["@" + iid, "events", "click"], "value": value}]
+
+    old_multi = "if (a) b();\nfoo();"
+    for label, ops in (
+        ("改无关字段", [{"op": "set", "path": ["title"], "value": "t3"}]),
+        ("前插兄弟", [{"op": "insert", "path": ["children"], "index": 0, "value": _sty_btn("front", "ok();")}]),
+        ("删前兄弟", [{"op": "delete", "path": ["children"], "index": 0}]),
+        ("整块替换 configs 并改 itemId", [{"op": "set", "path": ["@old1", "configs"],
+                                        "value": {"itemId": "renamed", "text": "changed"}}]),
+        ("整块替换 events", [{"op": "set", "path": ["@old1", "events"],
+                             "value": {"click": old_multi, "dblclick": "ok();"}}]),
+        ("整块替换 configs", [{"op": "set", "path": ["@old1", "configs"],
+                              "value": {"itemId": "old1", "text": "changed"}}]),
+    ):
+        p = mk([_sty_btn("keep", "ok();"), _sty_btn("old1", old_multi)])
+        rc, out, err = go(p, ops)
+        if rc != 0 or sl(out):
+            fail.append("既有违规字段未改（%s）不得有任何 style 输出：rc=%s %s" % (label, rc, sl(out)))
+
+    p = mk([_sty_btn("old1", old_multi)])
+    rc, out, err = go(p, set_click("old1", old_multi + "\nif (c) d();"))
+    if rc != 0 or len(warns(out)) != 1 or "braceless-if" not in warns(out)[0] or "净新增 1" not in out:
+        fail.append("旧多行字段新增 1 行无括号 if：仅报净新增 1 条：%s" % sl(out))
+    p = mk([_sty_btn("old1", old_multi)])
+    rc, out, err = go(p, set_click("old1", "if (a) z();\nfoo();"))
+    if len(warns(out)) != 1 or "braceless-if" not in out:
+        fail.append("保留 if 头行仅改无括号体行不得放行：%s" % sl(out))
+    p = mk([_sty_btn("old1", old_multi)])
+    rc, out, err = go(p, set_click("old1", "  if (a)   b();   // 注释\n  foo();"))
+    if warns(out) or rc != 0:
+        fail.append("纯重缩进/空白折叠/改注释不得误报：%s" % sl(out))
+    p = mk([_sty_btn("old1", "foo();\nif (a) b();")])
+    rc, out, err = go(p, set_click("old1", "foo();\nif (a) b();\nif (a) b();"))
+    if len(warns(out)) != 1:
+        fail.append("复制新增同类坏行按多重集 +1 仍须报 1 条：%s" % sl(out))
+
+    for label, old_body, new_body, expected in (
+        ("追加体行语句", "if (a)\n  x();", "if (a)\n  x(); y();", 1),
+        ("改写体行后续语句", "if (a)\n  x(); y();", "if (a)\n  x(); z();", 1),
+        ("追加 else 体行语句", "if (a) {\n  ok();\n} else\n  x();",
+         "if (a) {\n  ok();\n} else\n  x(); y();", 1),
+        ("仅改体行注释和缩进", "if (a)\n  x();", "if (a)\n    x(); // note", 0),
+    ):
+        target = mk([_sty_btn("body1", old_body)])
+        before = xwl.read_bytes(target)
+        backup = target + ".bak"
+        xwl.write_bytes(backup, b"K1 existing backup")
+        rc, out, _ = go(target, set_click("body1", new_body), "--style-check", "error", "--backup")
+        if expected:
+            ok = (rc == 1 and "[FAIL] style(braceless-if)" in out
+                  and xwl.read_bytes(target) == before and xwl.read_bytes(backup) == b"K1 existing backup")
+        else:
+            ok = (rc == 0 and "[note] style" in out and "[FAIL] style" not in out
+                  and xwl.read_bytes(target) != before)
+        if not ok:
+            fail.append(f"K1 {label} rc={rc}：{sl(out)}")
+
+    old_tag = "{\n  a: function(){x();}, b: function(){y();}\n}"
+    btn = _sty_btn("tagger", "ok();")
+    btn["events"]["tagEvents"] = old_tag
+    ops = [{"op": "set", "path": ["@tagger", "events", "tagEvents"],
+            "value": old_tag.replace("y();}", "y();} // c")}]
+    rc, out, _ = go(mk([btn]), ops, "--style-check", "error")
+    if rc or "[FAIL] style" in out or "[note] style" not in out:
+        fail.append("F2 tagEvents 仅改注释应保留既有问题：" + str(sl(out)))
+    rc, out, _ = go(mk([_sty_btn("one1", "a();b();")]),
+                    set_click("one1", "if(x){a();b();}"), "--style-check", "error")
+    if rc or "[FAIL] style" in out or "[note] style" not in out:
+        fail.append("F3 增加嵌套块未增加顶层语句：" + str(sl(out)))
+    rc, out, _ = go(mk([btn]), [{**ops[0], "value":
+                    "{a:function(){x();},b:function(){y();},c:function(){z();}}"}])
+    if rc or len(warns(out)) != 1 or "净新增 1" not in out:
+        fail.append("F7 同行三个方法应仅报告一次：" + str(sl(out)))
+
+    one = "a();b();"
+    for label, newval, want in (
+        ("等长微调", "a();c();", False),
+        ("语句增加", "a();b();c();", True),
+        ("净增 20 字符", "a();b('" + "x" * 22 + "');", True),
+    ):
+        p = mk([_sty_btn("one1", one)])
+        rc, out, err = go(p, set_click("one1", newval))
+        if bool(warns(out)) != want or rc != 0:
+            fail.append("旧单行字段「%s」恶化判定应%s告警：%s" % (label, "有" if want else "无", sl(out)))
+        if label == "等长微调" and not any(ln.startswith("[note]") and "style" in ln
+                                           for ln in out.splitlines()):
+            fail.append("旧单行字段原地微调应留 [note] 建议拆行：%s" % sl(out))
+    sql_old = ("SELECT a.ID, CASE WHEN a.X = 1 THEN 'A' ELSE 'B' END AS T, b.NAME FROM TABLE_A a "
+               "LEFT JOIN TABLE_B b ON a.ID = b.AID WHERE a.DEL = 0 AND b.ACTIVE_STATUS = 1")
+    sql_node = [{"type": "dataprovider", "expanded": False, "children": [],
+                 "configs": {"itemId": "dp1", "sql": sql_old}}]
+    for label, newval, want in (
+        ("SQL 原地微调", sql_old.replace("a.DEL = 0", "a.DEL = 1"), False),
+        ("SQL 新增复杂子句", sql_old + " ORDER BY a.ID", True),
+    ):
+        p = mk(sql_node)
+        rc, out, err = go(p, [{"op": "set", "path": ["@dp1", "configs", "sql"], "value": newval}])
+        if bool(warns(out)) != want or (want and "single-line-complex-sql" not in out):
+            fail.append("旧单行 SQL「%s」恶化判定应%s告警：%s" % (label, "有" if want else "无", sl(out)))
+
+    p = mk([_sty_btn("old1", old_multi), _sty_btn("tail1", "ok();")])
+    rc, out, err = go(p, [{"op": "delete", "path": ["children"], "index": 0},
+                          {"op": "append", "path": ["children"], "value": _sty_btn("old1", old_multi)}])
+    if rc != 0 or warns(out):
+        fail.append("delete+insert 重建同 itemId 且字段逐字相等应等值兜底：%s" % sl(out))
+    p = mk([_sty_btn("old1", old_multi), _sty_btn("tail1", "ok();")])
+    rc, out, err = go(p, [{"op": "delete", "path": ["children"], "index": 0},
+                          {"op": "append", "path": ["children"],
+                           "value": _sty_btn("old1", old_multi + "\nfoo2();")}])
+    if len(warns(out)) != 1:
+        fail.append("delete+insert 后字段被改应 fail-closed 按新字段全量判：%s" % sl(out))
+    p = mk([_sty_btn("old1", old_multi)])
+    rc, out, err = go(p, [{"op": "append", "path": ["children"], "value": _sty_btn("old1x", old_multi)}])
+    if len(warns(out)) != 1:
+        fail.append("复制出的新节点（旧节点仍在）应按新节点全量判 1 条：%s" % sl(out))
+
+    code = "if (!a) return;\nfoo();"
+    p = mk([_sty_btn("btn1", "ok();")])
+    rc, out, err = go(p, set_click("btn1", code))
+    if rc != 0 or warns(out):
+        fail.append("客户端独立成行纯单句早退应放行：%s" % sl(out))
+    dp = [{"type": "dataprovider", "expanded": False, "children": [],
+           "configs": {"itemId": "dp1", "sql": "SELECT 1"}}]
+    ops = [{"op": "set", "path": ["@dp1", "configs", "serverScript"], "value": code, "create": True}]
+    rc, out, err = go(mk(dp), ops)
+    if len(warns(out)) != 1 or "braceless-if" not in out or "服务端" not in out:
+        fail.append("serverScript 零豁免：同样代码应命中 braceless-if：%s" % sl(out))
+    rc, out, err = go(mk(dp), ops, "--style-check", "error")
+    if rc != 1:
+        fail.append("serverScript 无括号 if 在 error 档应拒写 rc=1：rc=%s" % rc)
+    return fail
 
 
 def _check_slot_gate(tmp):

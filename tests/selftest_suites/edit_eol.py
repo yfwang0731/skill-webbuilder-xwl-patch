@@ -211,6 +211,36 @@ def _check_edit_eol(tmp, node, failures, write) -> None:
     if b"\r" in open(t, "rb").read() or b"\n" in open(t, "rb").read():
         ee.append("edit_anchor_eol_boundary edit 无换行源被意外加入换行")
 
+    original = '{"children":[{"type":"button","configs":{"itemId":"btn"},"events":{"click":"one();"}}]}'
+    target = _mk("style-edit.xwl", original)
+    old = _mk("style-edit-old.txt", "one();")
+    new = _mk("style-edit-new.txt", "one();two();")
+    backup = _mk("style-edit.xwl.bak", "backup")
+    args = ["edit", target, "--old-file", old, "--new-file", new, "--no-js", "--backup"]
+    rc, out = _cli(args + ["--style-check", "error"])
+    if (rc != 1 or "[FAIL] style(single-line-multi-stmt)" not in out
+            or open(target, "rb").read() != original.encode()
+            or open(backup, "rb").read() != b"backup"):
+        ee.append("edit style error 未在写入目标及备份前拒绝：" + out)
+    rc, out = _cli(args)
+    if (rc != 0 or "[warn] style(single-line-multi-stmt)" not in out
+            or open(target, "rb").read() != original.replace("one();", "one();two();").encode()):
+        ee.append("edit style 默认 warn 实写未透传告警：" + out)
+
+    def button(iid, code):
+        return {"type": "button", "configs": {"itemId": iid}, "events": {"click": code}}
+
+    before = json.dumps({"children": [button("alpha", "a();b();"), button("beta", "b();")]})
+    after = json.dumps({"children": [button("beta", "b();"), button("alpha", "a();b();"),
+                                     button("gamma", "g();h();")]})
+    target = _mk("style-edit-move.xwl", before)
+    old = _mk("style-edit-move-old.txt", before)
+    new = _mk("style-edit-move-new.txt", after)
+    rc, out = _cli(["edit", target, "--old-file", old, "--new-file", new, "--no-js"])
+    style_lines = [line for line in out.splitlines() if line.startswith("[warn] style(")]
+    if rc != 0 or len(style_lines) != 1 or "@gamma" not in style_lines[0]:
+        ee.append("edit 移位后的旧字段应按唯一 itemId 对齐，仅新节点告警：" + out)
+
     if ee:
         failures.extend(ee)
     else:

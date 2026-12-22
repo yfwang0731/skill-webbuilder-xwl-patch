@@ -747,10 +747,10 @@ _help_caps = {
     # 顶层 `xwl.py --help`（实测 **27** 行：子命令简介折行占 2 行）。
     #   ⚠️ 上限 36 不动 —— `36-27=9 ≤ 10`，仍满足"上限不得比实测大 10 行以上"的设计余量。
     None: 36,
-    # `check`：实测 15（新增 `--no-cfgtype` 后 +1）⇒ 15 ＋ 设计余量 5 ＝ 20。
+    # COLUMNS=80：check、edit、patch、new 分别为 19、19、50、29 行，余量均为 5 行。
     # `diffguard`：COLUMNS=80 实测 9 ⇒ 9 ＋ 5 ＝ 14；`params` 实测 17 ⇒ 上限 22。
-    "check": 20, "edit": 22, "patch": 47, "params": 22, "paths": 12,
-    "new": 29, "folders": 15, "itemids": 27, "sqlrefs": 12, "diffguard": 14,
+    "check": 24, "edit": 24, "patch": 55, "params": 22, "paths": 12,
+    "new": 34, "folders": 15, "itemids": 27, "sqlrefs": 12, "diffguard": 14,
     "schema": 26, "dump": 12, "expand": 26, "sql": 12, "events": 13,
 }
 
