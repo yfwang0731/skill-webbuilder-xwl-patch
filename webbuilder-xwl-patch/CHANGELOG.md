@@ -14,6 +14,16 @@
 
 ---
 
+## [1.12.1] - 2026-12-23
+
+写前可读性门禁默认收紧（patch）：`patch` 与 `new` 的 `--style-check` 默认由 `warn` 改为 `error`，净新增可读性违规在写盘前拒绝（`rc=1`、目标与 `.bak` 不动）；`edit` 保持默认 `warn`，`check` 保持按需启用且不计入十项。
+
+**升级须知**：旧自动化脚本如需维持仅告警，必须显式加 `--style-check warn`；需要跳过扫描加 `--style-check off`。`edit` 默认 `warn` 不变。
+
+- `patch`（含 `set` 与 `strReplace`）与 `new`（含 `--from-json`）无开关调用默认 `error` 拒写净新增可读性违规，目标与 `.bak` 字节不动；显式 `--style-check warn` 放行写盘并告警，`--style-check off` 跳过扫描并留 `[note]`。
+- `_style_gate` 汇总行按 `mode` 区分提示：`warn` 档提示 `--style-check error`，`error` 档提示逃生开关 `--style-check warn`，消除已拒写时文案自相矛盾。
+- 自检补齐无开关 CLI `patch`（含 `strReplace`）与 `new --from-json` 默认拒写、显式 `warn`/`off` 放行与 `edit` 默认 `warn` 反向守护；`--help` 行数实测无变化。
+
 ## [1.12.0] - 2026-12-23
 
 编辑与命令行摩擦治理（minor）：新增 `strReplace` 局部字符串替换 op、`schema` 自动探测 `controls.json`、`paths --json` 与更精确的路径/缺键报错；单文件既有行为与冻结基线兼容。

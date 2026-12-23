@@ -107,7 +107,7 @@ python "$SKILL_ROOT/scripts/xwl.py" diffguard page.xwl                          
 | `edit <file> --old-file O --new-file N` | 文本级安全替换（**例外**手段） |
 | `dump` / `sql` / `events` | 解析后美化输出 / 抽 SQL / 导出事件 JS |
 
-可选 `--style-check` 不计入这十项。`patch`、`new`、`edit` 默认提示本次新增的可读性问题，`error` 拒写，`off` 跳过并留痕；`check` 按需使用 `warn` 或 `error`。
+可选 `--style-check` 不计入这十项。`patch`、`new` 默认 `error` 拒写本次新增可读性问题，`--style-check warn` 仅告警放行、`off` 跳过留痕；`edit` 保持默认 `warn`，`check` 按需启用 `warn` 或 `error`。
 
 ## 目录结构
 

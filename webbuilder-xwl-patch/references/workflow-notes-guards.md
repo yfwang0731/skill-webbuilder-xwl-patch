@@ -112,6 +112,13 @@ stdout/stderr），因为干净写盘输出是对外契约，任何提示都会�
 成立，避免从任意路径盲猜 `modules/` 语料目录；`_find_upward` 维持原实现供 `var.json` 与
 `discover_controls` 使用。
 
+**⑯ 写前可读性门禁默认收紧的双向守卫** —— `patch` 与 `new` 默认 `error`，净新增可读性违规在写盘前
+拒绝；`--style-check warn` 仅提示放行，`off` 跳过留痕；`edit` 保持默认 `warn`，`check` 保持按需启用。
+默认值与文案至少由三条具名断言守住：无开关 `patch`（覆盖 `set` 与 `strReplace`）与 `new --from-json`
+默认拒写、显式 `warn`/`off` 逃生放行、`edit` 默认 `warn` 反向守护；`_style_gate` 汇总行按 `mode`
+提示下一步（`warn` 档指向 `--style-check error`，`error` 档指向 `--style-check warn`），避免已拒写时
+提示自相矛盾。隔离变异分别退回 `patch`/`new` 默认、退回错误档汇总文案与误翻 `edit` 默认，均应令自检失败。
+
 ## 五、守卫维护规则
 
 维护起因、注入差分与措辞纪律见 [workflow-notes-guards-maintenance.md](workflow-notes-guards-maintenance.md) §五。

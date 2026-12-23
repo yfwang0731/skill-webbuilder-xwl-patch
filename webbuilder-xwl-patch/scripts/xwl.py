@@ -7401,7 +7401,9 @@ def _style_gate(mode, obj, controls_path, baseline=None, pairing="identity", bad
                          f'{issue["excerpt"]} → {_STYLE_REPAIRS[rule]}')
             count += 1
     if count:
-        lines.append(f"{prefix} style 汇总：净新增 {count}，可用 --style-check error 阻止违规")
+        hint = ("--style-check warn 降级为告警" if mode == "error"
+                else "--style-check error 阻止违规")
+        lines.append(f"{prefix} style 汇总：净新增 {count}，可用 {hint}")
     return int(mode == "error" and count > 0), lines
 
 
@@ -10179,8 +10181,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="写前 ⑪：warn=告警并继续；error=本次新增即 rc=1（default: error）")
     pt.add_argument("--node", help="node 可执行文件路径（缺省从 NODE_BIN 与 PATH 找）")
     pt.add_argument("--no-js", action="store_true", help="跳过写盘后的事件 JS 语法校验")
-    pt.add_argument("--style-check", choices=["warn", "error", "off"], default="warn",
-                   help="代码可读性检查（warn 提示，error 拒绝违规）")
+    pt.add_argument("--style-check", choices=["warn", "error", "off"], default="error",
+                   help="代码可读性检查（default: error；warn 仅提示放行，off 跳过留痕）")
     pt.set_defaults(func=cmd_patch)
 
     pm = sub.add_parser("params", help="检查「页面 → store → SQL 文件」的传参链路（参数名交叉核对）")
@@ -10223,8 +10225,8 @@ def build_parser() -> argparse.ArgumentParser:
     n.add_argument("--dry-run", action="store_true", help="只打印将写入的内容，不写盘")
     n.add_argument("--node", help="node 可执行文件路径（缺省从 NODE_BIN 与 PATH 找）")
     n.add_argument("--no-js", action="store_true", help="跳过写盘后的事件 JS 语法校验")
-    n.add_argument("--style-check", choices=["warn", "error", "off"], default="warn",
-                   help="代码可读性检查（warn 提示，error 拒绝违规）")
+    n.add_argument("--style-check", choices=["warn", "error", "off"], default="error",
+                   help="代码可读性检查（default: error；warn 仅提示放行，off 跳过留痕）")
     n.set_defaults(func=cmd_new)
 
     fld = sub.add_parser("folders", help="folder.json（设计器导航树索引）一致性检查 / 登记")

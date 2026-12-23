@@ -1290,15 +1290,19 @@ def _check_style_cli(tmp):
     if len(samples) != 9:
         failures.append(f"预期 9 份可读性样板，实得 {len(samples)}")
     for index, sample in enumerate([None, *samples]):
-        dest = os.path.join(tmp, f"style-fixture-{index}.xwl")
         kind = "sql" if sample is None else "page"
-        commands = [["new", dest, "--kind", kind]]
-        if sample is not None:
-            commands.append(["patch", dest, "--ops", os.path.join(root, sample)])
-        for argv in commands:
-            rc, out, err = _run_cli(argv + ["--style-check", "error", "--no-js"])
-            if rc or "style(" in out or "style(" in err:
-                failures.append(f"风格夹具 {sample or kind} {argv[0]} rc={rc}：{out} {err}")
+        for style_flags, style_label, tag in (
+                ([], "默认 error", "default"),
+                (["--style-check", "error"], "显式 error", "explicit")):
+            dest = os.path.join(tmp, f"style-fixture-{index}-{tag}.xwl")
+            commands = [["new", dest, "--kind", kind]]
+            if sample is not None:
+                commands.append(["patch", dest, "--ops", os.path.join(root, sample)])
+            for argv in commands:
+                rc, out, err = _run_cli(argv + style_flags + ["--no-js"])
+                if rc or "style(" in out or "style(" in err:
+                    failures.append(
+                        f"风格夹具 {sample or kind} {argv[0]}（{style_label}）rc={rc}：{out} {err}")
 
     page = os.path.join(tmp, "style-check.xwl")
     obj = {"children": [{"type": "button", "configs": {"itemId": "fixture"},
@@ -1316,6 +1320,49 @@ def _check_style_cli(tmp):
                               "--controls", os.path.join(tmp, "style-missing-controls.json")])
     if rc != 2 or out.count("[FAIL] style(single-line-multi-stmt)") != 2:
         failures.append(f"check style 多文件与坏注册表优先级 rc={rc}：{out} {err}")
+
+    from_json = os.path.join(tmp, "style-new-from-json.json")
+    bad_obj = {
+        "hidden": False,
+        "children": [{"type": "button",
+                      "configs": {"itemId": "fixture", "text": "fixture"},
+                      "expanded": False, "children": [],
+                      "events": {"click": "a();b();"}}],
+        "roles": {}, "title": "t", "iconCls": "", "inframe": "", "pageLink": "",
+    }
+    with open(from_json, "w", encoding="utf-8", newline="\n") as target:
+        json.dump(bad_obj, target, ensure_ascii=False)
+    dest_default = os.path.join(tmp, "style-new-default.xwl")
+    rc, out, err = _run_cli(["new", dest_default, "--from-json", from_json, "--no-js"])
+    if (rc != 1 or os.path.exists(dest_default)
+            or "[FAIL] style(single-line-multi-stmt)" not in out):
+        failures.append(
+            f"new --from-json 无 --style-check 默认 error 应 rc=1 且不落盘、打 [FAIL] style：{rc} {out} {err}")
+    summary = [ln for ln in out.splitlines() if ln.startswith("[FAIL] style 汇总")]
+    if (len(summary) != 1 or "净新增 1" not in summary[0]
+            or "--style-check warn" not in summary[0]
+            or "--style-check error" in summary[0]):
+        failures.append(
+            f"new --from-json 默认 error 汇总行须提示 --style-check warn 且不含 --style-check error：{summary}")
+    dest_warn = os.path.join(tmp, "style-new-warn.xwl")
+    rc, out, err = _run_cli(
+        ["new", dest_warn, "--from-json", from_json, "--no-js", "--style-check", "warn"])
+    if (rc != 0 or not os.path.isfile(dest_warn)
+            or "[warn] style(single-line-multi-stmt)" not in out):
+        failures.append(
+            f"new --from-json 显式 --style-check warn 应 rc=0、落盘并打 [warn]：{rc} {out} {err}")
+    summary_w = [ln for ln in out.splitlines() if ln.startswith("[warn] style 汇总")]
+    if len(summary_w) != 1 or "净新增 1" not in summary_w[0] or "--style-check error" not in summary_w[0]:
+        failures.append(f"new --from-json 显式 warn 汇总行应提示 --style-check error：{summary_w}")
+    if "a();b();" not in open(dest_warn, encoding="utf-8").read():
+        failures.append("new --from-json 显式 --style-check warn 未写入违规内容")
+    dest_off = os.path.join(tmp, "style-new-off.xwl")
+    rc, out, err = _run_cli(
+        ["new", dest_off, "--from-json", from_json, "--no-js", "--style-check", "off"])
+    if (rc != 0 or not os.path.isfile(dest_off) or "style(" in out
+            or not any(ln.startswith("[note]") and "style" in ln and "off" in ln
+                       for ln in out.splitlines())):
+        failures.append(f"new --from-json 显式 --style-check off 应 rc=0、落盘并留 [note]：{rc} {out} {err}")
     return failures
 
 

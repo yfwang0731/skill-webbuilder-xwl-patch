@@ -2,7 +2,7 @@
 name: webbuilder-xwl-patch
 slug: skill-webbuilder-xwl-patch
 displayName: webbuilder-xwl-patch
-version: 1.12.0
+version: 1.12.1
 license: MIT
 metadata:
   category: development-tools
@@ -448,7 +448,7 @@ python "$SKILL_ROOT/scripts/xwl.py" diffguard <改过的文件或目录> --stric
 | `dump` | 按加载器规则解析后美化输出 |
 | `sql` / `events` | 抽取 SQL 文本 / 导出事件 JS |
 
-可选 `--style-check` 不计入这十项。`patch`、`new`、`edit` 默认提示本次新增的可读性问题，`error` 拒写，`off` 跳过并留痕；`check` 按需使用 `warn` 或 `error`。
+可选 `--style-check` 不计入这十项。`patch`、`new` 默认 `error`，拒写本次新增的可读性问题（`rc=1`、不写盘），要仅告警或跳过加逃生开关 `--style-check warn` / `off`；`edit` 保持默认 `warn` 提示，`check` 按需启用 `warn` 或 `error`。
 
 > **参数与全部选项看 `--help`**（与实现同源，不会过期）。
 > 每个命令各自的**边界与警告**（换行回退、`--indent`、退出码…）写在用到它的那一节，这里不重复。
@@ -458,7 +458,7 @@ python "$SKILL_ROOT/scripts/xwl.py" diffguard <改过的文件或目录> --stric
 | 退出码 | 含义 |
 |---|---|
 | `0` | 成功 |
-| `1` | **被检查对象或查询结果有问题**（`check` 的文件级 BOM、缺失、不可读均为 `1`；`patch` 或 `new --from-json` 默认发现本次新增槽位问题为 `1`（`--slot-check warn` 只告警）；`paths` / `sqlrefs` / `sql` / `events` 没找到目标字段或**无适用检查内容**判 `1`；`folders` 的索引 JSON／结构损坏、或 `index` 确认悬空判 `1`） |
+| `1` | **被检查对象或查询结果有问题**（`check` 的文件级 BOM、缺失、不可读均为 `1`；`patch` 或 `new` 默认发现本次新增槽位问题或可读性问题为 `1`（`--slot-check warn` 只告警；可读性默认 `error` 拒写，`--style-check warn` 仅告警放行、`off` 跳过留痕，`edit` 保持默认 `warn`）；`paths` / `sqlrefs` / `sql` / `events` 没找到目标字段或**无适用检查内容**判 `1`；`folders` 的索引 JSON／结构损坏、或 `index` 确认悬空判 `1`） |
 | `2` | **用法或前置条件不满足**（缺必填参数、`edit` 锚点次数不符、`new` 拒绝覆盖；`patch/edit/expand` 的 BOM 或读取失败为 `2`；**`check` 的坏 `--controls` 总码为 `2`**，此时 ①–⑧⑩⑪ 照常执行，仅跳过 ⑨ 与 configs 内联 `[js]`；`patch/edit` 写前 node 调用失败也判 `2`；`params --strict` 仅未核对判 `2`；`diffguard --strict` 检查未完成判 `2`；`folders` 索引读不动判 `2`；`params` / `sqlrefs` 依赖读取失败判 `2`） |
 
 各命令的 strict 边界分别计算：`check --strict` **仅升级 ⑪**；`params` 使用自己的默认/严格矩阵，
