@@ -747,11 +747,12 @@ _help_caps = {
     # 顶层 `xwl.py --help`（实测 **27** 行：子命令简介折行占 2 行）。
     #   ⚠️ 上限 36 不动 —— `36-27=9 ≤ 10`，仍满足"上限不得比实测大 10 行以上"的设计余量。
     None: 36,
-    # COLUMNS=80：check、edit、patch、new 分别为 19、19、50、29 行，余量均为 5 行。
+    # COLUMNS=80：check、edit、patch、new 分别为 19、19、54、29 行，余量均为 5 行；
+    # paths 实测 9 ⇒ 上限 14，schema 实测 26 ⇒ 上限 31。
     # `diffguard`：COLUMNS=80 实测 9 ⇒ 9 ＋ 5 ＝ 14；`params` 实测 17 ⇒ 上限 22。
-    "check": 24, "edit": 24, "patch": 55, "params": 22, "paths": 12,
+    "check": 24, "edit": 24, "patch": 59, "params": 22, "paths": 14,
     "new": 34, "folders": 15, "itemids": 27, "sqlrefs": 12, "diffguard": 14,
-    "schema": 26, "dump": 12, "expand": 26, "sql": 12, "events": 13,
+    "schema": 31, "dump": 12, "expand": 26, "sql": 12, "events": 13,
 }
 
 
@@ -3015,6 +3016,53 @@ def _contract_scan_fails(repo_root):
     return out
 
 
+# ---- 1.12.0：SKILL.md 围栏块内的 PowerShell 示例禁止行尾反引号续行（判定面只限 SKILL.md）----
+_PS_FENCE_LANGS = frozenset({"powershell", "pwsh", "ps", "ps1"})
+_PS_FENCE_MARKERS = ("$env:", "PowerShell")
+
+
+def _doc_guard_powershell_single_line(docs):
+    """扫描 `SKILL.md` 围栏块内 PowerShell 示例，行尾反引号续行即违规（不扩写 examples/README.md，
+    也不以只合并 POSIX `\\` 续行的 `_doc_prompt_cmds` 代替）。"""
+    violations = []
+
+    def _check_block(fence_lang, body, body_start):
+        joined = "\n".join(body)
+        is_ps = fence_lang.lower() in _PS_FENCE_LANGS or any(m in joined for m in _PS_FENCE_MARKERS)
+        if not is_ps:
+            return
+        for offset, line in enumerate(body):
+            if line.rstrip().endswith("`"):
+                violations.append(
+                    "SKILL.md:%d 围栏块内 PowerShell 示例出现行尾反引号续行（PowerShell 必须单行命令）：%s"
+                    % (body_start + offset, line.strip()[:80]))
+
+    lines = docs.get("SKILL.md", [])
+    in_fence = False
+    fence_lang = ""
+    block = []
+    block_start = 0
+    for idx, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            if not in_fence:
+                in_fence = True
+                info = stripped[3:].strip()
+                fence_lang = info.split()[0] if info else ""
+                block = []
+                block_start = idx + 1
+            else:
+                _check_block(fence_lang, block, block_start)
+                in_fence = False
+                block = []
+            continue
+        if in_fence:
+            block.append(line)
+    if in_fence and block:
+        _check_block(fence_lang, block, block_start)
+    return violations
+
+
 @_cap
 def _check_docs(tmp, node, failures, write) -> None:
     """文档一致性守卫（跨文件）：重复表格 / 引用可解析 / 格式 / 自称数字 / 索引与节号（第 17~18 组）"""
@@ -3304,6 +3352,7 @@ def _docs_xfile_consistency(_S) -> None:
                     doc_fail.append("%s 末尾没有换行" % nm)
         except (OSError, UnicodeError):
             continue
+    doc_fail.extend(_doc_guard_powershell_single_line(docs))
 
     # guard: docs.claims.declared_counts_match 文档自称的数字必须与实际一致 —— 外移/增删内容后最容易过期的一类。
     #     只按**具体句式**精确核对，不用「N 条」这类粗匹配（那会把反模式条数套到清单上）。
@@ -5394,6 +5443,9 @@ def _run_parallel_dispatch(rdir: str, blocks, node, jobs: int):
                 failures.append(_proto_fail)
         _rec = _take_worker_record(name, _payload, _proto_fail)
         failures.extend(_rec.pop("_parent_failures", []))
+        # worker 的块内断言失败同样必须进入父进程顶层 failures（只留在 record 里会被
+        # `main` 的汇总判据漏掉 ⇒ 并行档假绿）；record["failures"] 原样保留给 `_aggregate_gate`。
+        failures.extend(_rec.get("failures") or [])
         records.append(_rec)
     return failures, records
 

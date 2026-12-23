@@ -476,6 +476,8 @@ def _check_patch_contract(tmp, node, failures, write) -> None:
     pc_fail.extend(_check_configs_path_guard(tmp))
     pc_fail.extend(_style_patch_switch_cases(tmp, node))
     pc_fail.extend(_style_patch_isolation_cases(tmp))
+    pc_fail.extend(_str_replace_cases(tmp))
+    pc_fail.extend(_step_and_missing_key_cases(tmp))
     if pc_fail:
         failures.extend(pc_fail)
 
@@ -1087,4 +1089,493 @@ def _check_configs_path_guard(tmp):
     print("[ok]  configs_path_guard 漏 configs：同名目标已存在时误写可见反例、缺键默认拒绝、"
           "显式 --allow-new-key 才放行")
     return []
+
+
+def _op_template_ok(msg, kind):
+    """统一中文模板且不冒裸异常类名。"""
+    if not re.match(r"^第 \d+ 个 op（%s）：.+ —— .+；用 paths / dump 核对 path" % re.escape(kind),
+                    msg, re.S):
+        return False
+    return not any(tok in msg for tok in ("KeyError", "IndexError", "TypeError", "ValueError", "Traceback"))
+
+
+def _str_replace_cases(tmp):
+    """UX01 `strReplace` 契约（单元 + CLI）与 `bc19` 零新增 stdout/stderr。"""
+    fail = []
+
+    def _mkobj():
+        return {
+            "title": "T-ABC-ABC",
+            "children": [
+                {"type": "button",
+                 "configs": {"itemId": "btn1", "text": "hello world hello",
+                             "sql": "select 1", "count": 3},
+                 "children": [], "events": {"click": "Wb.warn('旧提示');"}},
+                {"type": "panel", "configs": {"itemId": "p1"}, "children": []},
+            ],
+        }
+
+    want = frozenset({"op", "path", "old", "new", "expect"})
+    if xwl._OP_FIELDS.get("strReplace") != want:
+        fail.append("_OP_FIELDS['strReplace'] 登记不符：%r" % (xwl._OP_FIELDS.get("strReplace"),))
+
+    def _apply_ok(label, op, getter):
+        doc = _mkobj()
+        try:
+            xwl.apply_ops(doc, [op])
+        except Exception as exc:  # noqa: BLE001
+            fail.append("strReplace %s 抛异常：%s: %s" % (label, type(exc).__name__, exc))
+            return
+        got = getter(doc)
+        if got != {
+            "单次": "Wb.warn('新提示');",
+            "expect=2": "hi world hi",
+            "expect=all": "hi world hi",
+            "new=''": "Wb.warn('');",
+        }[label]:
+            fail.append("strReplace %s 结果不符：%r" % (label, got))
+
+    _apply_ok("单次", {"op": "strReplace", "path": ["@btn1", "events", "click"],
+                       "old": "旧提示", "new": "新提示"},
+              lambda d: d["children"][0]["events"]["click"])
+    _apply_ok("expect=2", {"op": "strReplace", "path": ["@btn1", "configs", "text"],
+                           "old": "hello", "new": "hi", "expect": 2},
+              lambda d: d["children"][0]["configs"]["text"])
+    _apply_ok("expect=all", {"op": "strReplace", "path": ["@btn1", "configs", "text"],
+                             "old": "hello", "new": "hi", "expect": "all"},
+              lambda d: d["children"][0]["configs"]["text"])
+    _apply_ok("new=''", {"op": "strReplace", "path": ["@btn1", "events", "click"],
+                         "old": "旧提示", "new": ""},
+              lambda d: d["children"][0]["events"]["click"])
+
+    doc = _mkobj()
+    before = json.dumps(doc, ensure_ascii=False, sort_keys=True)
+    try:
+        xwl.apply_ops(doc, [{"op": "strReplace", "path": ["@btn1", "configs", "text"],
+                             "old": "hello", "new": "hello", "expect": 2}])
+        if json.dumps(doc, ensure_ascii=False, sort_keys=True) != before:
+            fail.append("strReplace old==new 改动了目标字段")
+    except Exception as exc:  # noqa: BLE001
+        fail.append("strReplace old==new 幂等路径抛异常：%s: %s" % (type(exc).__name__, exc))
+
+    def _expect_err(label, op, obj=None, kind="strReplace", want_words=()):
+        target = _mkobj() if obj is None else obj
+        snapshot = json.dumps(target, ensure_ascii=False, sort_keys=True)
+        try:
+            xwl.apply_ops(target, [op])
+            fail.append("strReplace %s 应抛 ValueError（未报错）" % label)
+            return ""
+        except ValueError as exc:
+            msg = str(exc)
+            if not _op_template_ok(msg, kind):
+                fail.append("strReplace %s 报错未走统一模板/含裸异常名：%s" % (label, msg))
+            for word in want_words:
+                if word not in msg:
+                    fail.append("strReplace %s 报错缺 %r：%s" % (label, word, msg))
+            if json.dumps(target, ensure_ascii=False, sort_keys=True) != snapshot:
+                fail.append("strReplace %s 失败后改动了目标字段" % label)
+            return msg
+        except Exception as exc:  # noqa: BLE001
+            fail.append("strReplace %s 抛了非 ValueError：%s: %s" % (label, type(exc).__name__, exc))
+            return ""
+
+    _expect_err("expect 不符", {"op": "strReplace", "path": ["@btn1", "configs", "text"],
+                              "old": "hello", "new": "x", "expect": 1},
+                want_words=("2", "expect"))
+    for bad_expect in (0, -1, True, 1.0, None, "some", []):
+        _expect_err("expect=%r" % (bad_expect,),
+                    {"op": "strReplace", "path": ["@btn1", "configs", "text"],
+                     "old": "hello", "new": "x", "expect": bad_expect},
+                    want_words=("expect",))
+    for label_b, obj_b, op_b, shown in (
+        ("1 命中字段 + expect=True", {"s": "one"},
+         {"op": "strReplace", "path": ["s"], "old": "one", "new": "x", "expect": True}, "True"),
+        ("0 命中字段 + expect=False", {"s": "one"},
+         {"op": "strReplace", "path": ["s"], "old": "two", "new": "x", "expect": False}, "False"),
+    ):
+        try:
+            xwl.apply_ops(obj_b, [op_b])
+            fail.append("strReplace bool 拦截隔离（%s）应抛 ValueError（未报错）" % label_b)
+        except ValueError as exc:
+            msg_b = str(exc)
+            if not _op_template_ok(msg_b, "strReplace"):
+                fail.append("strReplace bool 拦截隔离（%s）报错未走统一模板：%s" % (label_b, msg_b))
+            if "只接受正整数" not in msg_b or ("收到 %s" % shown) not in msg_b or "bool" not in msg_b.lower():
+                fail.append("strReplace bool 拦截隔离（%s）报错未明确类型/正整数限制：%s" % (label_b, msg_b))
+            if "与 expect=" in msg_b or "命中 0 次" in msg_b:
+                fail.append("strReplace bool 拦截隔离（%s）被当成命中次数不符：%s" % (label_b, msg_b))
+            if obj_b.get("s") != "one":
+                fail.append("strReplace bool 拦截隔离（%s）失败后改动了目标字段" % label_b)
+        except Exception as exc:  # noqa: BLE001
+            fail.append("strReplace bool 拦截隔离（%s）抛了非 ValueError：%s: %s"
+                        % (label_b, type(exc).__name__, exc))
+    _expect_err("all 零命中", {"op": "strReplace", "path": ["@btn1", "configs", "text"],
+                               "old": "没有这段", "new": "x", "expect": "all"})
+    _expect_err("old 为空", {"op": "strReplace", "path": ["@btn1", "configs", "text"],
+                             "old": "", "new": "x"}, want_words=("old",))
+    _expect_err("old 非字符串", {"op": "strReplace", "path": ["@btn1", "configs", "text"],
+                                 "old": 9, "new": "x"}, want_words=("old",))
+    _expect_err("new 非字符串", {"op": "strReplace", "path": ["@btn1", "configs", "text"],
+                                 "old": "hello", "new": None}, want_words=("new",))
+    _expect_err("缺 old", {"op": "strReplace", "path": ["@btn1", "configs", "text"],
+                           "new": "x"}, want_words=("缺少", "old"))
+    _expect_err("缺 new", {"op": "strReplace", "path": ["@btn1", "configs", "text"],
+                           "old": "hello"}, want_words=("缺少", "new"))
+    _expect_err("字段不存在", {"op": "strReplace", "path": ["@btn1", "events", "nope"],
+                               "old": "x", "new": "y"})
+    _expect_err("字段非 str", {"op": "strReplace", "path": ["@btn1", "configs", "count"],
+                               "old": "3", "new": "4"})
+    for bad_create in (True, False, 0, None, "false"):
+        obj_c = {"s": "one"}
+        try:
+            xwl.apply_ops(obj_c, [{"op": "strReplace", "path": ["s"], "old": "one", "new": "x",
+                                   "create": bad_create}])
+            fail.append("strReplace 带 create=%r 未报错" % (bad_create,))
+        except ValueError as exc:
+            msg_c = str(exc)
+            if not _op_template_ok(msg_c, "strReplace"):
+                fail.append("strReplace 带 create=%r 报错未走统一模板/含裸异常名：%s"
+                            % (bad_create, msg_c))
+            for word in ("`create`", "只用于", "strReplace"):
+                if word not in msg_c:
+                    fail.append("strReplace 带 create=%r 报错缺 %r：%s"
+                                % (bad_create, word, msg_c))
+            if obj_c.get("s") != "one":
+                fail.append("strReplace 带 create=%r 失败后改动了目标字段" % (bad_create,))
+        except Exception as exc:  # noqa: BLE001
+            fail.append("strReplace 带 create=%r 抛了非 ValueError：%s: %s"
+                        % (bad_create, type(exc).__name__, exc))
+
+    crlf = {"children": [{"type": "panel", "configs": {"itemId": "p", "serverScript": "a\r\nb"},
+                          "children": []}]}
+    m1 = _expect_err("CRLF 差（字段 CRLF、old LF）",
+                     {"op": "strReplace", "path": ["@p", "configs", "serverScript"],
+                      "old": "a\nb", "new": "x"}, obj=crlf)
+    if "换行" not in m1 or "CRLF" not in m1:
+        fail.append("CRLF 差报错未明确提示换行差异：%s" % m1)
+    lf = {"children": [{"type": "panel", "configs": {"itemId": "p", "serverScript": "a\nb"},
+                        "children": []}]}
+    m2 = _expect_err("换行差（字段 LF、old CRLF）",
+                     {"op": "strReplace", "path": ["@p", "configs", "serverScript"],
+                      "old": "a\r\nb", "new": "x"}, obj=lf)
+    if "换行" not in m2 or "CRLF" not in m2:
+        fail.append("LF/CRLF 差报错未明确提示换行差异：%s" % m2)
+    doc = {"children": [{"type": "panel", "configs": {"itemId": "p", "serverScript": "a\r\nb"},
+                         "children": []}]}
+    try:
+        xwl.apply_ops(doc, [{"op": "strReplace", "path": ["@p", "configs", "serverScript"],
+                             "old": "a\r\nb", "new": "x\r\ny"}])
+        if doc["children"][0]["configs"]["serverScript"] != "x\r\ny":
+            fail.append("strReplace 精确匹配 CRLF 时未保留换行形态：%r"
+                        % doc["children"][0]["configs"]["serverScript"])
+    except Exception as exc:  # noqa: BLE001
+        fail.append("strReplace 精确 CRLF 匹配抛异常：%s: %s" % (type(exc).__name__, exc))
+
+    # ---- CLI：写盘 / 失败不写盘不动 .bak / dry-run / 风格门禁联动 ----
+    def _sr_page():
+        return {"hidden": False, "children": [
+            {"type": "button", "configs": {"itemId": "btn1", "text": "hello world", "sql": "select 1"},
+             "children": [], "events": {"click": "app.a();"}},
+        ], "roles": {}, "title": "T", "iconCls": "", "inframe": False, "pageLink": ""}
+
+    def _write_page(name):
+        p = os.path.join(tmp, name)
+        with open(p, "w", encoding="utf-8", newline="") as fh:
+            fh.write(xwl.dumps_designer(_sr_page(), 1, CRLF))
+        return p
+
+    def _write_ops(name, ops):
+        p = os.path.join(tmp, name)
+        with open(p, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(ops, fh, ensure_ascii=False, indent=1)
+        return p
+
+    def _run_patch_cli(path, ops_path, style_mode=None, dry_run=False, backup=True):
+        return _run(xwl.cmd_patch, file=path, ops=ops_path, indent=1, eol="auto",
+                    dry_run=dry_run, backup=backup, node=None, no_js=True,
+                    allow_new_key=False, style_check=style_mode)
+
+    for label_c, val_c in (("true", True), ("false", False)):
+        pc = _write_page("sr_create_%s.xwl" % label_c)
+        origc = open(pc, "rb").read()
+        opsc = _write_ops("sr_create_%s_ops.json" % label_c, [
+            {"op": "strReplace", "path": ["@btn1", "configs", "text"],
+             "old": "hello", "new": "x", "create": val_c}])
+        rcc, outc = _run_patch_cli(pc, opsc)
+        if rcc != 2 or open(pc, "rb").read() != origc or os.path.exists(pc + ".bak"):
+            fail.append("strReplace 带 create=%s CLI 应 rc=2 且不写盘不动 .bak（rc=%r）：%s"
+                        % (val_c, rcc, outc))
+        if "第 1 个 op（strReplace）" not in outc or "`create`" not in outc:
+            fail.append("strReplace 带 create=%s CLI 未走统一模板点名：%s" % (val_c, outc))
+        if "字段 `create` 不生效" in outc:
+            fail.append("strReplace 带 create=%s CLI 仍打未识别字段警告：%s" % (val_c, outc))
+        if any(tok in outc for tok in ("KeyError", "IndexError", "TypeError", "ValueError", "Traceback")):
+            fail.append("strReplace 带 create=%s CLI 冒了裸异常类名：%s" % (val_c, outc))
+
+    p1 = _write_page("sr_ok.xwl")
+    orig1 = open(p1, "rb").read()
+    ops1 = _write_ops("sr_ok_ops.json", [
+        {"op": "strReplace", "path": ["@btn1", "configs", "text"],
+         "old": "world", "new": "there"}])
+    rc1, out1 = _run_patch_cli(p1, ops1)
+    if rc1 != 0:
+        fail.append("strReplace CLI rc=%d（应 0）：%s" % (rc1, out1))
+    if xwl.load_xwl(p1)[2]["children"][0]["configs"]["text"] != "hello there":
+        fail.append("strReplace CLI 未写入目标字段")
+    if not os.path.isfile(p1 + ".bak") or open(p1 + ".bak", "rb").read() != orig1:
+        fail.append("strReplace --backup 未保留原始字节")
+
+    p2 = _write_page("sr_fail.xwl")
+    orig2 = open(p2, "rb").read()
+    ops2 = _write_ops("sr_fail_ops.json", [
+        {"op": "strReplace", "path": ["@btn1", "events", "click"],
+         "old": "app.a();", "new": "app.b();"},
+        {"op": "strReplace", "path": ["@btn1", "events", "click"],
+         "old": "不存在", "new": "x"}])
+    rc2, out2 = _run_patch_cli(p2, ops2)
+    if rc2 != 2:
+        fail.append("多 op 链第二条失败 rc=%d（应 2）：%s" % (rc2, out2))
+    if open(p2, "rb").read() != orig2:
+        fail.append("多 op 链失败后目标文件被改写")
+    if os.path.exists(p2 + ".bak"):
+        fail.append("多 op 链失败后生成了 .bak")
+    if "第 2 个 op（strReplace）" not in out2 or not _op_template_ok(
+            out2.split("应用 ops 失败:", 1)[-1].strip(), "strReplace"):
+        fail.append("多 op 链失败未点名第 2 个 op 或未走统一模板：%s" % out2)
+
+    p3 = _write_page("sr_dry.xwl")
+    orig3 = open(p3, "rb").read()
+    ops3 = _write_ops("sr_dry_ops.json", [
+        {"op": "strReplace", "path": ["@btn1", "configs", "text"],
+         "old": "hello", "new": "bye"}])
+    rc3, out3 = _run_patch_cli(p3, ops3, dry_run=True)
+    if rc3 != 0 or open(p3, "rb").read() != orig3 or os.path.exists(p3 + ".bak"):
+        fail.append("strReplace --dry-run 不应写盘或生成 .bak（rc=%d）：%s" % (rc3, out3))
+
+    p4 = _write_page("sr_style.xwl")
+    orig4 = open(p4, "rb").read()
+    ops4 = _write_ops("sr_style_ops.json", [
+        {"op": "strReplace", "path": ["@btn1", "events", "click"],
+         "old": "app.a();", "new": "app.a(); app.b();"}])
+    rc4, out4 = _run_patch_cli(p4, ops4, style_mode="error")
+    if rc4 != 1 or open(p4, "rb").read() != orig4 or os.path.exists(p4 + ".bak"):
+        fail.append("strReplace 引入净新增违规在 --style-check error 下应 rc=1 且不写盘不动 .bak（rc=%d）：%s"
+                    % (rc4, out4))
+    if "style(single-line-multi-stmt)" not in out4:
+        fail.append("strReplace 风格门禁未报告 single-line-multi-stmt：%s" % out4)
+    rc5, out5 = _run_patch_cli(p4, ops4, style_mode="warn")
+    if rc5 != 0:
+        fail.append("strReplace --style-check warn 应 rc=0（实得 %d）：%s" % (rc5, out5))
+    if "[warn] style(single-line-multi-stmt)" not in out5:
+        fail.append("strReplace --style-check warn 未打 [warn]：%s" % out5)
+    if xwl.load_xwl(p4)[2]["children"][0]["events"]["click"] != "app.a(); app.b();":
+        fail.append("strReplace --style-check warn 未写入")
+
+    # ---- old==new 幂等成功路径对 bc19 冻结基线零新增 stdout/stderr ----
+    try:
+        _bc19 = _load_suite("bc_contract")
+        run_dir = os.path.join(tmp, "sr_bc19")
+        os.makedirs(run_dir, exist_ok=True)
+        with open(os.path.join(run_dir, "clean.xwl"), "wb") as fh:
+            fh.write(_bc19._BC19_CLEAN_BEFORE)
+        op_bytes = json.dumps([{"op": "strReplace", "path": ["children", 0, "type"],
+                                "old": "module", "new": "module"}],
+                              ensure_ascii=False).encode("utf-8") + b"\r\n"
+        with open(os.path.join(run_dir, "ops.json"), "wb") as fh:
+            fh.write(op_bytes)
+        line_break = os.linesep.encode("utf-8")
+        old_lines = list(_bc19._BC19_OLD_STDOUT_LINES)
+        old_lines[2] = old_lines[2].replace("239 B (+13)", "226 B (+0)")
+        expected_lines = old_lines[:3] + [_bc19._BC19_MARKER_LINE] + old_lines[3:]
+        expected_stdout = b"".join((line + os.linesep).encode("utf-8") for line in expected_lines)
+        env19 = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+        proc = _cap_run(
+            [sys.executable, "-B", os.path.join(SKILL_ROOT, "scripts", "xwl.py"),
+             "patch", "clean.xwl", "--ops", "ops.json", "--backup"],
+            cwd=run_dir, timeout=120, env=env19, binary=True)
+        if proc.returncode != 0:
+            fail.append("strReplace old==new rc=%r（应 0）" % proc.returncode)
+        if proc.stderr != b"":
+            fail.append("strReplace old==new stderr 应精确为空，实得 %r" % proc.stderr)
+        if proc.stdout != expected_stdout:
+            fail.append("strReplace old==new stdout 与 bc19 基线不一致：\n实际=%r\n期望=%r"
+                        % (proc.stdout, expected_stdout))
+        if open(os.path.join(run_dir, "clean.xwl"), "rb").read() != _bc19._BC19_CLEAN_BEFORE:
+            fail.append("strReplace old==new 改动了目标文件字节")
+        if open(os.path.join(run_dir, "clean.xwl.bak"), "rb").read() != _bc19._BC19_CLEAN_BEFORE:
+            fail.append("strReplace old==new 的 .bak 字节与原始不同")
+        if line_break != os.linesep.encode("utf-8"):
+            fail.append("平台换行构造异常")
+    except Exception as exc:  # noqa: BLE001
+        fail.append("strReplace bc19 零新增输出用例自身出错：%s: %s" % (type(exc).__name__, exc))
+
+    if not fail:
+        print("[ok]  UX01 strReplace：单次/多次/all/空串删除/old==new 幂等/expect 与 create 拒绝/"
+              "双向换行差提示/CLI 失败不写盘不动 .bak/风格门禁联动/bc19 零新增 stdout 与 stderr")
+    return fail
+
+
+def _step_and_missing_key_cases(tmp):
+    """UX04 `_step` 路径解析与缺必填字段统一中文报错，含 `ItemIdError` 优先透传负例。"""
+    fail = []
+
+    def _expect_err(label, obj, op, kind, want_words=()):
+        snapshot = json.dumps(obj, ensure_ascii=False, sort_keys=True)
+        try:
+            xwl.apply_ops(obj, [op])
+            fail.append("%s 应抛 ValueError（未报错）" % label)
+            return ""
+        except ValueError as exc:
+            msg = str(exc)
+            if not _op_template_ok(msg, kind):
+                fail.append("%s 报错未走统一模板/含裸异常名：%s" % (label, msg))
+            for word in want_words:
+                if word not in msg:
+                    fail.append("%s 报错缺 %r：%s" % (label, word, msg))
+            if json.dumps(obj, ensure_ascii=False, sort_keys=True) != snapshot:
+                fail.append("%s 失败后改动了对象" % label)
+            return msg
+        except Exception as exc:  # noqa: BLE001
+            fail.append("%s 抛了非 ValueError：%s: %s" % (label, type(exc).__name__, exc))
+            return ""
+
+    _expect_err("缺中间键", {"a": {"b": 1}},
+                {"op": "set", "path": ["a", "zzz", "c"], "value": 1}, "set",
+                want_words=("第 2 段", "zzz", "dict", "键"))
+    _expect_err("数组下标越界", {"children": [1]},
+                {"op": "set", "path": ["children", 5, "x"], "value": 1}, "set",
+                want_words=("第 2 段", "5", "数组长度 1"))
+    _expect_err("非容器段", {"title": "abc"},
+                {"op": "set", "path": ["title", "x", "y"], "value": 1}, "set",
+                want_words=("第 2 段", "x", "str"))
+    _expect_err("末段父容器非容器", {"title": "abc"},
+                {"op": "set", "path": ["title", "x"], "value": 1}, "set",
+                want_words=("str", "x"))
+    _expect_err("末段数组键非整数", {"children": []},
+                {"op": "set", "path": ["children", "abc"], "value": 1}, "set",
+                want_words=("abc",))
+    _expect_err("list 非整数下标段（字符串）", {"children": [1]},
+                {"op": "set", "path": ["children", "x", "y"], "value": 1}, "set",
+                want_words=("第 2 段", "x", "数组", "整数", "下标"))
+    _expect_err("append 路径缺键", {"children": []},
+                {"op": "append", "path": ["nope"], "value": 1}, "append",
+                want_words=("第 1 段", "nope"))
+    _expect_err("insert 路径越界", {"children": []},
+                {"op": "insert", "path": ["children", 3], "value": 1}, "insert",
+                want_words=("第 2 段", "3"))
+    _expect_err("delete 路径缺中间键", {"a": {}},
+                {"op": "delete", "path": ["a", "zzz", "k"]}, "delete",
+                want_words=("第 2 段", "zzz"))
+
+    for kind, obj, op in (
+        ("set", {"title": "t"}, {"op": "set", "path": ["title"]}),
+        ("set", {"title": "t"}, {"op": "set", "path": ["nk"], "create": True}),
+        ("insert", {"children": []}, {"op": "insert", "path": ["children"]}),
+        ("append", {"children": []}, {"op": "append", "path": ["children"]}),
+        ("insertKey", {"title": "t"}, {"op": "insertKey", "path": ["x"]}),
+    ):
+        _expect_err("%s 缺 value" % kind, json.loads(json.dumps(obj)), op, kind,
+                    want_words=("缺少必填字段", "value"))
+
+    dup_obj = {"children": [
+        {"type": "panel", "configs": {"itemId": "dup"}, "children": []},
+        {"type": "panel", "configs": {"itemId": "dup"}, "children": []},
+    ]}
+
+    def _expect_itemid(label, fn):
+        try:
+            fn()
+            fail.append("%s 应抛 ItemIdError（未报错）" % label)
+        except xwl.ItemIdError as exc:
+            msg = str(exc)
+            if "候选清单" not in msg or "不猜顺序" not in msg or "\n" not in msg:
+                fail.append("%s ItemIdError 缺多行候选清单：%r" % (label, msg[:200]))
+            if "第 1 个 op（" in msg or "用 paths / dump 核对 path" in msg:
+                fail.append("%s ItemIdError 被统一模板吞掉：%r" % (label, msg[:200]))
+        except Exception as exc:  # noqa: BLE001
+            fail.append("%s 被包装成 %s（应原样透传 ItemIdError）：%s"
+                        % (label, type(exc).__name__, exc))
+
+    _expect_itemid("apply_ops set @重名",
+                   lambda: xwl.apply_ops(json.loads(json.dumps(dup_obj)),
+                                         [{"op": "set", "path": ["@dup", "configs", "x"], "value": 1}]))
+    _expect_itemid("apply_ops delete 末段 @重名",
+                   lambda: xwl.apply_ops(json.loads(json.dumps(dup_obj)),
+                                         [{"op": "delete", "path": ["children", "@dup"]}]))
+    _expect_itemid("resolve_path @重名",
+                   lambda: xwl.resolve_path(json.loads(json.dumps(dup_obj)), ["@dup", "configs"]))
+    _expect_itemid("_step @重名",
+                   lambda: xwl._step(json.loads(json.dumps(dup_obj)), "@dup"))
+
+    for bad_seg in ("x", True, 1.5):
+        try:
+            xwl._step([1], bad_seg)
+            fail.append("_step([1], %r) 应抛 ValueError（未报错）" % (bad_seg,))
+        except ValueError as exc:
+            msg_s = str(exc)
+            if not all(w in msg_s for w in ("数组", "整数", "下标", "核对 path")):
+                fail.append("_step([1], %r) 未准确提示数组整数下标：%s" % (bad_seg, msg_s))
+            if "不是对象或数组" in msg_s:
+                fail.append("_step([1], %r) 仍误称 list 不是对象或数组：%s" % (bad_seg, msg_s))
+            if any(tok in msg_s for tok in ("KeyError", "IndexError", "TypeError", "ValueError", "Traceback")):
+                fail.append("_step([1], %r) 冒了裸异常类名：%s" % (bad_seg, msg_s))
+        except Exception as exc:  # noqa: BLE001
+            fail.append("_step([1], %r) 抛了非 ValueError：%s: %s"
+                        % (bad_seg, type(exc).__name__, exc))
+
+    # 定向负例：普通 KeyError/IndexError/TypeError 仍转统一模板，不被错误放行
+    try:
+        xwl.resolve_path({"a": {}}, ["a", "missing"])
+    except ValueError as exc:
+        if not _op_template_ok(str(exc), "resolve_path") and "核对 path" not in str(exc):
+            fail.append("resolve_path 普通缺键未转 ValueError：%s" % exc)
+    except Exception as exc:  # noqa: BLE001
+        fail.append("resolve_path 普通缺键抛了 %s" % type(exc).__name__)
+
+    def _write_page(name):
+        p = os.path.join(tmp, name)
+        obj = {"hidden": False, "children": [
+            {"type": "panel", "configs": {"itemId": "p"}, "children": []}],
+            "roles": {}, "title": "t", "iconCls": "", "inframe": False, "pageLink": ""}
+        with open(p, "w", encoding="utf-8", newline="") as fh:
+            fh.write(xwl.dumps_designer(obj, 1, CRLF))
+        return p
+
+    for idx, (kind, op) in enumerate((
+        ("set", {"op": "set", "path": ["title"]}),
+        ("insert", {"op": "insert", "path": ["children"]}),
+        ("append", {"op": "append", "path": ["children"]}),
+        ("insertKey", {"op": "insertKey", "path": ["x"]}),
+    )):
+        p = _write_page("mk_%d.xwl" % idx)
+        orig = open(p, "rb").read()
+        ops_p = os.path.join(tmp, "mk_%d_ops.json" % idx)
+        with open(ops_p, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump([op], fh, ensure_ascii=False)
+        rc, out = _run(xwl.cmd_patch, file=p, ops=ops_p, indent=1, eol="auto",
+                       dry_run=False, backup=True, node=None, no_js=True, allow_new_key=False)
+        if rc != 2 or open(p, "rb").read() != orig or os.path.exists(p + ".bak"):
+            fail.append("%s 缺 value CLI 应 rc=2 且不写盘不动 .bak（rc=%r）：%s" % (kind, rc, out))
+        if "第 1 个 op（%s）" % kind not in out or "缺少必填字段" not in out:
+            fail.append("%s 缺 value CLI 未点名 op 与字段：%s" % (kind, out))
+        if any(tok in out for tok in ("KeyError", "IndexError", "TypeError", "ValueError", "Traceback")):
+            fail.append("%s 缺 value CLI 冒了裸异常类名：%s" % (kind, out))
+
+    p_list = _write_page("mk_listseg.xwl")
+    orig_list = open(p_list, "rb").read()
+    ops_list = os.path.join(tmp, "mk_listseg_ops.json")
+    with open(ops_list, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump([{"op": "set", "path": ["children", "x", "y"], "value": 1}], fh, ensure_ascii=False)
+    rc_l, out_l = _run(xwl.cmd_patch, file=p_list, ops=ops_list, indent=1, eol="auto",
+                       dry_run=False, backup=True, node=None, no_js=True, allow_new_key=False)
+    if rc_l != 2 or open(p_list, "rb").read() != orig_list or os.path.exists(p_list + ".bak"):
+        fail.append("_step 列表非整数下标 CLI 应 rc=2 且不写盘不动 .bak（rc=%r）：%s" % (rc_l, out_l))
+    if "（set）" not in out_l or "整数" not in out_l:
+        fail.append("_step 列表非整数下标 CLI 报错未走统一模板/未提示整数下标：%s" % out_l)
+    if any(tok in out_l for tok in ("KeyError", "IndexError", "TypeError", "ValueError", "Traceback")):
+        fail.append("_step 列表非整数下标 CLI 冒了裸异常类名：%s" % out_l)
+
+    if not fail:
+        print("[ok]  UX04 _step/resolve 报错统一模板（段序/段值/容器）/缺 value 报错/ItemIdError 原样透传优先于包装")
+    return fail
 

@@ -96,6 +96,22 @@ fixture 里放的是 `{"configs": {"itemId": "dup"}}`；而 `_iter_controls` **�
 ⚠️ **"当前误报 0"是语料属性、不是判据保证**：它只说明"现有那几处围栏内指针恰好都没问题"。
 📌 将来在围栏里写**示意性**指针时：要么把措辞改成不会被判的形态、要么那时再评估加豁免；**别把"基线绿"读成"这类写法安全"**。
 
+**⑬ PowerShell 反引号续行断言限定 `SKILL.md` 围栏块** —— 只识别围栏语言为 PowerShell 或块内出现
+PowerShell 标记的块，行尾出现反引号续行即判红；判定面只覆盖 `SKILL.md`，不扩写到
+`examples/README.md`（其既有写法不在本批写面内）。起因：POSIX 命令样例抽取只合并行尾 `\`，
+PowerShell 反引号续行会绕过"照抄可解析"检查，而真实会话里拆行命令最容易粘贴失败。
+
+**⑭ `patch` op 清单六项一致性与 `strReplace` 零新增输出** —— `_OPS_AUTH` 与 `--ops` help、
+epilog 计数、三份文档及注入用例逐处同源；命中次数不符、`expect` 0/bool/float、`create` 或非字符串
+字段一律走中文模板报错且不动目标字段。`old==new` 幂等路径必须与冻结基线逐字节一致（零新增
+stdout/stderr），因为干净写盘输出是对外契约，任何提示都会破坏既有脚本解析。
+
+**⑮ `schema` 自动探测的冲突与预算拒绝** —— `--controls` 省略时向上只认 `wb/system/controls.json`
+或同父级含 `modules/` 的 `system/controls.json`，向下限 5 层、预算 2,000 目录；命中多份（内容哈希
+相同也不放行）或超预算一律 `rc=2` 列候选并提示显式指定。`--observed` 缺省推导只在可确认语料根时
+成立，避免从任意路径盲猜 `modules/` 语料目录；`_find_upward` 维持原实现供 `var.json` 与
+`discover_controls` 使用。
+
 ## 五、守卫维护规则
 
 维护起因、注入差分与措辞纪律见 [workflow-notes-guards-maintenance.md](workflow-notes-guards-maintenance.md) §五。

@@ -274,7 +274,7 @@ def check_contract_semantic_order(root, reg):
     （不判字典序）。由于执行序正本只能由执行器知，静态判据覆盖 op 枚举与结构。"""
     v = []
     exdir = _p(root, "skill/webbuilder-xwl-patch/examples")
-    op_enum = {"set", "insertKey", "insert", "append", "delete"}
+    op_enum = {"set", "insertKey", "insert", "append", "delete", "strReplace"}
     if os.path.isdir(exdir):
         for f in sorted(os.listdir(exdir)):
             if not (f.startswith("ops-") and f.endswith(".json")):

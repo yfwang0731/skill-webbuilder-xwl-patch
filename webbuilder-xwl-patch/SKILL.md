@@ -2,7 +2,7 @@
 name: webbuilder-xwl-patch
 slug: skill-webbuilder-xwl-patch
 displayName: webbuilder-xwl-patch
-version: 1.11.0
+version: 1.12.0
 license: MIT
 metadata:
   category: development-tools
@@ -58,7 +58,7 @@ WebBuilder 的页面与查询定义都写在 `.xwl` 里。它**看起来像 JSON
 | 入口 | 怎么进 |
 |---|---|
 | **① 对话里直接说**（推荐） | 在 Agent 对话中描述任务即可，不必记命令。以下说法都会命中本 skill：<br>「改 xxx.xwl / 加个按钮 / 挂个点击事件 / 改页面上的 SQL / 这个页面白屏了 / 报解析错误 / `app.X` 取不到值 / 新建一个页面或 SQL 文件 / 新建的页面在设计器里找不到 / 把 xwl 里的 SQL 抽出来灌库跑一遍」 |
-| **② 命令行直调** | 不经过 Agent、要自己跑或写进脚本时：先设 `SKILL_ROOT`＝本 skill 的**安装目录**（如 `export SKILL_ROOT="$HOME/.agents/skills/webbuilder-xwl-patch"`／PowerShell `$env:SKILL_ROOT="…"`），再 `python "$SKILL_ROOT/scripts/xwl.py" <子命令>`（⛔ 别写裸 `scripts/xwl.py` —— 你的 cwd 是业务工程）；`--help` 看全部子命令；⛔ 别往安装目录写 ops／业务 `.xwl`／备份／临时夹具（会被更新覆盖、且可能是只读） |
+| **② 命令行直调** | 不经过 Agent、要自己跑或写进脚本时：先设 `SKILL_ROOT`＝本 skill 的**安装目录**（对话场景直接复用触发时提供的 `SKILL.md` 绝对路径即可；`export SKILL_ROOT="$HOME/.agents/skills/webbuilder-xwl-patch"`／PowerShell `$env:SKILL_ROOT="…"`），再 `python "$SKILL_ROOT/scripts/xwl.py" <子命令>`（⛔ 别写裸 `scripts/xwl.py` —— 你的 cwd 是业务工程）；**PowerShell 命令行示例一律单行命令，⛔ 不写反引号续行**；`--help` 看全部子命令；⛔ 别往安装目录写 ops／业务 `.xwl`／备份／临时夹具（会被更新覆盖、且可能是只读） |
 
 **本 skill 不提供 GUI / 菜单入口** —— 它是命令行工具 + Agent 指令集。非技术用户让 Agent 代跑就行。
 
@@ -251,7 +251,11 @@ python "$SKILL_ROOT/scripts/xwl.py" new wb/modules/<模块>/myPage.xwl --kind pa
 python "$SKILL_ROOT/scripts/xwl.py" new wb/modules/<模块>/xxxSql/queryXxx.xwl --kind sql --title "出库单查询"
 ```
 
-PowerShell 版把 `export SKILL_ROOT=…` 换成 `$env:SKILL_ROOT = "…";`，命令里的 `"$SKILL_ROOT/…"` 换成 `"$env:SKILL_ROOT/…"`。
+PowerShell 单行版（把 `<安装目录>` 换成你的实际值；⛔ 不写反引号续行）：
+
+```powershell
+$env:SKILL_ROOT = "<安装目录>"; python "$env:SKILL_ROOT/scripts/xwl.py" new wb/modules/<模块>/myPage.xwl --kind page --title "我的页面"
+```
 
 `new` 内置了 1.3 那套**设计器真实键序**，所以：
 
@@ -307,7 +311,7 @@ PowerShell 版把 `export SKILL_ROOT=…` 换成 `$env:SKILL_ROOT = "…";`，�
 
 `ops.json` 是操作数组，`path` 是「键 / 数组下标」的列表。**节点请用设计器的标准形态**（见 `references/controls.md` §4.2 典型骨架）：
 
-> `ops.json` 的五种 op（`set` / `insertKey` / `insert` / `append` / `delete`）示例见 `xwl.py patch --help`（`epilog`）。
+> `ops.json` 的六种 op（`set` / `insertKey` / `insert` / `append` / `delete` / `strReplace`）示例见 `xwl.py patch --help`（`epilog`）。`strReplace` 只改已存在字符串字段的局部文本（`old` 非空、`new` 可为 `""`、`expect` 默认 `1` 或 `"all"`，`old==new` 幂等）；跨字段结构改造走 `patch` 其它 op，非设计器宽容源或非 JSON 文本层修复才用 `edit`。
 
 > `path` 里对象键的 `@itemId` 写法与**不猜顺序**的三种出路（`@名字#N`、串联 `@`）见 `xwl.py patch --help`，重名处置见 1.2 节。
 
@@ -339,7 +343,7 @@ PowerShell 版把 `export SKILL_ROOT=…` 换成 `$env:SKILL_ROOT = "…";`，�
    > `paths` 的「原路径」**已经带 `configs` 一层**（`["children",0,"configs","serverScript"]`），照抄即可。
    > 手写时**别漏这一层**。同名目标已存在，或显式通过 `create:true`／`--allow-new-key` 放行新建时，
    > 漏层才可能静默写到节点根；缺键且未放行会按新建键门禁拒绝。
-2. 写 `ops.json`（`set` / `insertKey` / `insert` / `append` / `delete`）。
+2. 写 `ops.json`（`set` / `insertKey` / `insert` / `append` / `delete` / `strReplace`）。
 3. **`--dry-run` 是硬闸门，不是建议** —— **没看过 diff 就不许真跑**。
    工具**不会**替你拦这一步（它没法知道你脑子里确认过没有），所以这条靠自律；
    `--backup` 是**兜底**，不是"跳过 dry-run 的理由"。
@@ -436,11 +440,11 @@ python "$SKILL_ROOT/scripts/xwl.py" diffguard <改过的文件或目录> --stric
 | `check` | 十项校验：格式五项 + 事件 JS 语法 + **注册键**重名分级 + **`configs` 值类型** + 加载链完整性（只提示）＋ **槽位供给与重复列（⑪，默认只警告）**；**给了 `--controls` 时另校 `configs` 键（⑨）与内联 `[js]`** |
 | `diffguard` | **相对 git 基线**检测「多行内容被压平」 |
 | `itemids` | 注册键重名报告 + 建议改名（只读） |
-| `paths` | 列出 `sql` / `totalSql` / `serverScript` / `url` 四类字段的位置 |
+| `paths` | 列出 `sql` / `totalSql` / `serverScript` / `url` 四类字段的位置；`--json` 出 `file` 与 `items` 机器可读清单 |
 | `params` | 核对「页面 → store → SQL」传参链路（**请求级归属**：一笔供给只给它自己那次请求背书，跨请求不互相顶替；缺来源**默认只告警**、`--strict` 才判失败；`--strict` 下**仅「未核对」**判 `rc=2`、**确缺参/悬空**判 `rc=1`；`--upstream` 追加「谁在调用本页 / 谁引用本载体」扫描，候选不并入已证明供给，反查读取失败按本命令矩阵计入） |
 | `sqlrefs` | 按**本文件内集合近似**核对 `{#名字#}` ↔ `serverScript` 字面量调用（只收代码层、接收者为 `request`、首参为字面量的 `request.setAttribute(…)`；首参非字面量只算「可能提供」。`已提供` 表示名字命中本文件静态集合，不证明调用必经执行、先后、分支或跨 module 生命周期有效。**无适用检查内容**——无 `module.serverScript` 且无非空 `sql/totalSql`——判 `rc=1`） |
 | `folders` | `folder.json`（设计器导航树索引）一致性检查 / 登记 |
-| `schema` | 查设计器控件注册表（合法 `configs` / `events` / 骨架） |
+| `schema` | 查设计器控件注册表（合法 `configs` / `events` / 骨架）；`--controls` 可省略，自动探测唯一一份、多 webapp 冲突拒绝猜测 |
 | `dump` | 按加载器规则解析后美化输出 |
 | `sql` / `events` | 抽取 SQL 文本 / 导出事件 JS |
 

@@ -3,14 +3,14 @@
   "name_en": "webbuilder-xwl-patch",
   "displayName": "webbuilder-xwl-patch",
   "author": "yfwang0731",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "schema_version": "1.0",
   "description": "WebBuilder（wb）平台 .xwl 定义文件的处理与安全编辑：结构级 patch（只给值 / 子树，工具按设计器自己的算法重建整份文件）+ 格式校验 + 相对 git 基线的压平检测。",
   "core_capabilities": [
     "结构级 patch 编辑（不碰文本层，格式错误在构造上不会发生）",
     "check 十项校验（8 项判定：BOM / 换行一致 / 续行空白 / 加载器等价解析 / 末行结构 / 事件 JS 语法 / 注册键重名分级 / `configs` 值类型 ＋ 2 项默认只提示：⑧ 加载链完整性 / ⑪ 槽位供给与重复列；⑪ 在 `--strict` 时改为 `[FAIL]` 并进 rc，⑧ 始终只提示、不进 rc）；文件级 BOM、缺失、不可读为 rc=1；`patch/edit/expand` 的 BOM 或读取失败为 rc=2。给了 `--controls` 时另校 `configs` 键合法性（⑨，`[warn]`、不进 rc）与 `configs` 内联 `[js]` 语法（`[FAIL]`、进 rc）；坏注册表总码为 2，①–⑧⑩⑪ 与逐文件结论照常产出，只跳过 ⑨ 与内联 `[js]`",
     "可读性检查 `--style-check`：写前提示或阻断净新增违规，检查命令按需扫描",
-    "schema 的机器可读与语料实测（`--json` / `--observed`）：`--json` 出机器可读形态（单个对象 / `--list` 出数组）；`--observed [ROOT]` 统计该控件类型在语料里实测用过的 `configs` 键 ＋ 频次，并与注册表给差集",
+    "schema 的机器可读与语料实测（`--json` / `--observed`）：`--json` 出机器可读形态（单个对象 / `--list` 出数组）；`--observed [ROOT]` 统计该控件类型在语料里实测用过的 `configs` 键 ＋ 频次，并与注册表给差集；`--controls` 可省略，从当前目录向上与向下有限探测唯一一份，多 webapp 冲突或超预算拒绝猜测",
     "patch 的按键序插入 `insertKey`：把对象键插到指定位置（before/after/index 三选一），补 `set` 只能新建末端的缺口；新建键自授权、以 `[note]` 列出可见",
     "从零新建页面与 SQL 载体（内置设计器真实键序骨架）",
     "注册键重名分级报告（候选清单 + 建议改名；改名建议适用于非保留重名组，保留槽位用准确路径或 @名字#N）",
@@ -20,7 +20,9 @@
     "params --upstream：核对「谁在调用本页」—— 单根全扫上游调用方与传入键，末尾独立分组输出（默认关、零成本；只认字面量键，动态 url 只计数）",
     "patch 全局逃生开关 `--allow-new-key`：一次放行全部新建键（恢复旧行为、以 `[warn]` 留痕；与逐条 `\"create\": true` 任一即放行）",
     "patch / new --from-json 写前槽位检查：默认 error，拒绝本次新增的错名槽位、同父级重复供给或同 Grid 重复列；--slot-check warn 才告警并继续；按父对象身份比较既有问题，预演与实写同判，拒绝发生在目标与备份写入前",
-    "params 逃生开关 `--strict`：确缺参或确悬空判 rc=1；仅未核对或依赖读取失败判 rc=2；读取失败与已确认内容失败并存判 rc=1。默认缺参只告警，依赖读取失败仍判 rc=2"
+    "params 逃生开关 `--strict`：确缺参或确悬空判 rc=1；仅未核对或依赖读取失败判 rc=2；读取失败与已确认内容失败并存判 rc=1。默认缺参只告警，依赖读取失败仍判 rc=2",
+    "patch 新增 `strReplace` 局部字符串替换：`old` 非空、`new` 可为空串、`expect` 默认 1（正整数或 `\"all\"`），`old==new` 幂等，精确匹配不做隐式换行改写",
+    "`paths --json` 机器可读字段清单（`file` / `items`）；`patch` 路径解析与缺必填字段统一中文模板报错，保留 `@itemId` 重名候选清单"
   ],
   "trace_dimensions": {
     "T": {
@@ -163,6 +165,11 @@
     "references/workflow-notes.md": "evidence"
   },
   "update_history": [
+    {
+      "version": "1.12.0",
+      "date": "2026-12-23",
+      "summary": "编辑与命令行摩擦治理（minor）：新增 strReplace 局部字符串替换 op、schema 自动探测 controls.json、paths --json 与更精确的路径/缺键报错；单文件既有行为与冻结基线兼容；自检并行派发（`--jobs>1`）汇总 worker 块内断言失败，失败统一返回非零退出码并逐条点名，不再假绿；`--require-all` 保持块内断言失败优先于协议错的退出码语义。"
+    },
     {
       "version": "1.11.0",
       "date": "2026-12-22",

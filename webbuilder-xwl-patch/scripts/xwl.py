@@ -3374,27 +3374,63 @@ def _pick_itemid(cur, name, scope_desc="当前范围"):
     return hits[0][5], hits[0][6]
 
 
-def _step(cur, seg):
-    """走一段路径；`@itemId` / `@itemId#N` 段在当前范围内按 itemId 定位。"""
-    if isinstance(seg, str) and seg.startswith("@"):
-        loc = _pick_itemid(cur, seg[1:])
-        return loc[0][loc[1]]
-    return cur[seg]
+def _step(cur, seg, *, op_index=None, kind=None, seg_index=None):
+    """走一段路径；`@itemId` / `@itemId#N` 段在当前范围内按 itemId 定位。
+
+    `ItemIdError` 必须先原样透传（它继承 `KeyError`，重名候选清单与改名建议不能被模板吞掉）；
+    普通 `IndexError` / `KeyError` / `TypeError` 转成统一中文模板 `ValueError`。
+    """
+    where = ("path 第 %d 段 %r" % (seg_index, seg)) if seg_index is not None else "path 段 %r" % (seg,)
+    try:
+        if isinstance(seg, str) and seg.startswith("@"):
+            loc = _pick_itemid(cur, seg[1:])
+            return loc[0][loc[1]]
+        if isinstance(cur, (list, tuple)) and (isinstance(seg, bool) or not isinstance(seg, int)):
+            raise _op_error(
+                op_index, kind,
+                "%s 走不下去：当前数组（list，长度 %d）的下标必须是整数，不能用 %r（%s）"
+                % (where, len(cur), seg, type(seg).__name__),
+                "数组只能用整数下标；字符串/布尔值不能作为下标")
+        return cur[seg]
+    except ItemIdError:
+        raise
+    except (IndexError, KeyError, TypeError) as exc:
+        if isinstance(exc, KeyError):
+            if isinstance(cur, dict):
+                detail = "当前对象类型 dict（%d 个键），缺少键 %r" % (len(cur), seg)
+            else:
+                detail = "当前容器类型 %s，无法按键 %r 取值" % (type(cur).__name__, seg)
+        elif isinstance(exc, IndexError):
+            if isinstance(cur, (list, tuple)):
+                detail = "下标 %r 越界，当前数组长度 %d" % (seg, len(cur))
+            else:
+                detail = "当前容器类型 %s，无法用下标 %r 取值" % (type(cur).__name__, seg)
+        else:
+            if isinstance(cur, (list, tuple)):
+                detail = ("当前数组（list，长度 %d）的下标必须是整数，不能用 %r（%s）"
+                          % (len(cur), seg, type(seg).__name__))
+            elif isinstance(cur, dict):
+                detail = "当前对象类型 dict（%d 个键），无法用 %r（%s）取值" % (
+                    len(cur), seg, type(seg).__name__)
+            else:
+                detail = "当前容器类型 %s（不是对象或数组），无法继续走 %r" % (type(cur).__name__, seg)
+        raise _op_error(op_index, kind, "%s 走不下去：%s" % (where, detail),
+                        "path 该段写错，或那一层没有对应的键/下标") from None
 
 
-def resolve_path(obj, path):
+def resolve_path(obj, path, *, op_index=None, kind=None):
     """按路径取值。支持 `@itemId` 段 —— 不必知道嵌套层级。"""
     cur = obj
-    for seg in path:
-        cur = _step(cur, seg)
+    for seg_index, seg in enumerate(path, 1):
+        cur = _step(cur, seg, op_index=op_index, kind=kind, seg_index=seg_index)
     return cur
 
 
-def resolve_parent(obj, path):
+def resolve_parent(obj, path, *, op_index=None, kind=None):
     """返回 (容器, 键)；键可能是下标。末段是 `@itemId` 时返回该节点所在的容器与键。"""
     cur = obj
-    for seg in path[:-1]:
-        cur = _step(cur, seg)
+    for seg_index, seg in enumerate(path[:-1], 1):
+        cur = _step(cur, seg, op_index=op_index, kind=kind, seg_index=seg_index)
     last = path[-1]
     if isinstance(last, str) and last.startswith("@"):
         return _pick_itemid(cur, last[1:])
@@ -3435,7 +3471,14 @@ _OP_FIELDS = {
     "append": frozenset({"op", "path", "value"}),
     "delete": frozenset({"op", "path", "index"}),
     "insertKey": frozenset({"op", "path", "value", "before", "after", "index"}),
+    "strReplace": frozenset({"op", "path", "old", "new", "expect"}),
 }
+
+
+def _op_error(index, kind, symptom, cause):
+    """op 统一中文报错模板；不改既有 `op[K]`/裸异常口径。"""
+    head = "第 %d 个 op（%s）" % (index, kind) if index is not None else "path 解析"
+    return ValueError("%s：%s —— %s；用 paths / dump 核对 path" % (head, symptom, cause))
 
 
 def _check_op_types(ops, unknown=None):
@@ -3443,6 +3486,11 @@ def _check_op_types(ops, unknown=None):
     for i, op in enumerate(ops, 1):
         if not isinstance(op, dict):
             continue
+        if op.get("op") == "strReplace" and "create" in op:
+            raise _op_error(
+                i, "strReplace",
+                "`create` 只用于 `set`；`strReplace` 不支持（收到 %r）" % (op.get("create"),),
+                "`strReplace` 只改已存在的字符串字段，不接受 `create` 键（含 false）")
         if "create" in op and not isinstance(op["create"], bool):
             raise ValueError("第 %d 个 op：`create` 必须是 true/false，收到 %s"
                              % (i, type(op["create"]).__name__))
@@ -3480,6 +3528,8 @@ def apply_ops(obj, ops, created=None, warned=None, allow_new_key=False, inserted
       {"op":"delete", "path":[...], "index":n}                给 index 删数组元素；否则删键
       {"op":"insertKey","path":[...],"value":...,
        "before"|"after":"<兄弟键>" | "index":n}               对象键**定位插入/改位**（详见下）
+      {"op":"strReplace","path":[...],"old":"...","new":"...","expect":1|"all"}
+                                                             已存在字符串字段的局部替换
 
     `create` 是**逐 op 字段、只挂在 `set` 上**（不是 CLI 开关）：给「原本不存在的对象键」
     写值时用它显式放行；写到已存在的键上它是**幂等保护**（既不报错也不告警）。
@@ -3516,6 +3566,14 @@ def apply_ops(obj, ops, created=None, warned=None, allow_new_key=False, inserted
     越界 / 缺失键等用法错误统一抛 `ValueError`，文案走**统一模板**
     （`第 K 个 op（<kind>）：<现象> —— <可能原因>；用 paths / dump 核对 path`），**不冒裸异常类型名**；
     `insertKey` 的锚点越界 / 兄弟键不存在也走此模板。
+
+    **`strReplace`（局部字符串替换）**：`path` 指向**已存在**的 `str` 字段（不存在或非 `str` 抛
+    `ValueError`）；`old` 为非空 `str`、`new` 为 `str`（允许 `""` 删除）；`expect` 缺省 `1`，只接受
+    正整数（显式拦截 `bool` / `float` / `<= 0`）或字面量 `"all"`（要求至少命中 1 次），⛔ 禁止
+    `expect: 0`。匹配按内存真实文本的 `str.count` / `str.replace` 非重叠单遍语义，**不做隐式
+    `\\r\\n → \\n` 改写**；精确匹配失败且归一 `\\r\\n → \\n` 后可命中时，报错会明确提示换行差异。
+    `old == new` 且命中次数符合 `expect` 时幂等放行（零改动）；单条失败不改目标字段（CLI
+    `cmd_patch` 失败不写盘不动 `.bak`；库调用不承诺回滚前序 op）。
     """
     _check_op_types(ops, unknown)
     for i, op in enumerate(ops, 1):
@@ -3536,8 +3594,20 @@ def apply_ops(obj, ops, created=None, warned=None, allow_new_key=False, inserted
             raise ValueError(
                 "第 %d 个 op：`create` 只用于 `set`；`insert`/`append`/`delete` 不支持"
                 "（加数组元素用 append/insert，本就不算新建键）" % i)
+        for _req in {"set": ("value",), "insert": ("value",), "append": ("value",),
+                     "insertKey": ("value",), "strReplace": ("old", "new")}.get(kind, ()):
+            if _req not in op:
+                raise _op_error(i, kind, "缺少必填字段 `%s`" % _req,
+                                "%s 必须给出 `%s`" % (kind, _req))
         if kind == "set":
-            parent, key = resolve_parent(obj, path)
+            parent, key = resolve_parent(obj, path, op_index=i, kind=kind)
+            if not isinstance(parent, (dict, list)):
+                _seg = path[-2] if len(path) >= 2 else path[-1]
+                raise _op_error(
+                    i, kind,
+                    "path 第 %d 段 %r 定位到的容器类型为 %s，不能写入子键 %r"
+                    % (max(1, len(path) - 1), _seg, type(parent).__name__, key),
+                    "path 只能穿过对象或数组，末段父级必须是对象或数组")
             if _is_new_object_key(parent, key):
                 where = _fmt_keypath(path)
                 if want_create:
@@ -3553,7 +3623,11 @@ def apply_ops(obj, ops, created=None, warned=None, allow_new_key=False, inserted
                         "② 命令行加 --allow-new-key（全局放行）。"
                         "（写到已存在的键上不受影响）" % (i, where))
             if isinstance(parent, list):
-                idx = int(key)
+                try:
+                    idx = int(key)
+                except (TypeError, ValueError):
+                    raise _op_error(i, kind, "末段 %r 不是合法的数组下标" % (key,),
+                                    "数组下标必须是整数（或整数字符串）") from None
                 if not 0 <= idx < len(parent):
                     raise ValueError(
                         "第 %d 个 op（set）：下标 %d 越界 —— 数组长度 %d，合法区间 [0, %d]"
@@ -3575,7 +3649,7 @@ def apply_ops(obj, ops, created=None, warned=None, allow_new_key=False, inserted
                     overwrites.append(_fmt_keypath(path))
                 parent[key] = op["value"]
         elif kind in ("insert", "append"):
-            arr = resolve_path(obj, path)
+            arr = resolve_path(obj, path, op_index=i, kind=kind)
             if not isinstance(arr, list):
                 raise ValueError("第 %d 个 op：path 指向的不是数组" % i)
             if kind == "append":
@@ -3589,7 +3663,7 @@ def apply_ops(obj, ops, created=None, warned=None, allow_new_key=False, inserted
                 arr.insert(idx, op["value"])
         elif kind == "delete":
             if "index" in op:
-                arr = resolve_path(obj, path)
+                arr = resolve_path(obj, path, op_index=i, kind=kind)
                 if not isinstance(arr, list):
                     raise ValueError("第 %d 个 op：path 指向的不是数组" % i)
                 idx = op["index"]
@@ -3599,7 +3673,7 @@ def apply_ops(obj, ops, created=None, warned=None, allow_new_key=False, inserted
                         "；用 paths / dump 核对 path" % (i, idx, len(arr), len(arr) - 1))
                 del arr[idx]
             else:
-                parent, key = resolve_parent(obj, path)
+                parent, key = resolve_parent(obj, path, op_index=i, kind=kind)
                 if isinstance(parent, list):
                     ok = isinstance(key, int) and -len(parent) <= key < len(parent)
                 elif isinstance(parent, dict):
@@ -3613,7 +3687,7 @@ def apply_ops(obj, ops, created=None, warned=None, allow_new_key=False, inserted
                 del parent[key]
         elif kind == "insertKey":
             # 对象键的**定位插入/改位** —— 只管对象；数组用 insert/append。
-            parent, key = resolve_parent(obj, path)
+            parent, key = resolve_parent(obj, path, op_index=i, kind=kind)
             if not isinstance(parent, dict):
                 raise ValueError(
                     "第 %d 个 op（insertKey）：path 指向的不是对象 —— 末段须是**键名**、"
@@ -3664,6 +3738,76 @@ def apply_ops(obj, ops, created=None, warned=None, allow_new_key=False, inserted
             items.insert(pos, (key, op["value"]))
             parent.clear()                  # 就地重建 ⇒ 保持调用方的对象引用不变
             parent.update(items)
+        elif kind == "strReplace":
+            old = op["old"]
+            new = op["new"]
+            if not isinstance(old, str) or old == "":
+                raise _op_error(i, kind, "`old` 必须是非空字符串，收到 %r" % (old,),
+                                "局部替换需要一段非空的待替换文本")
+            if not isinstance(new, str):
+                raise _op_error(i, kind, "`new` 必须是字符串（可为空串表示删除），收到 %s"
+                                % type(new).__name__, "删除请把 `new` 写成空字符串 \"\"")
+            expect = op.get("expect", 1)
+            expect_all = expect == "all"
+            if not expect_all and (isinstance(expect, bool) or not isinstance(expect, int) or expect <= 0):
+                raise _op_error(
+                    i, kind,
+                    "`expect` 只接受正整数或字面量 \"all\"，收到 %r（类型 %s）"
+                    % (expect, type(expect).__name__),
+                    "bool 不接受（True/False 不是次数）；禁止 expect: 0；"
+                    "正整数按命中次数精确匹配，\"all\" 要求至少命中一次")
+            parent, key = resolve_parent(obj, path, op_index=i, kind=kind)
+            if not isinstance(parent, (dict, list)):
+                _seg = path[-2] if len(path) >= 2 else path[-1]
+                raise _op_error(
+                    i, kind,
+                    "path 第 %d 段 %r 定位到的容器类型为 %s，无法读取字段 %r"
+                    % (max(1, len(path) - 1), _seg, type(parent).__name__, key),
+                    "path 只能穿过对象或数组")
+            if isinstance(parent, list):
+                try:
+                    idx = int(key)
+                except (TypeError, ValueError):
+                    raise _op_error(i, kind, "末段 %r 不是合法的数组下标" % (key,),
+                                    "数组下标必须是整数（或整数字符串）") from None
+                if not 0 <= idx < len(parent):
+                    raise _op_error(i, kind, "下标 %d 越界，数组长度 %d" % (idx, len(parent)),
+                                    "path 末段超出当前数组范围")
+                container, key = parent, idx
+            else:
+                container = parent
+                if key not in container:
+                    raise _op_error(i, kind, "字段 %s 不存在" % _fmt_keypath(path),
+                                    "path 必须指向已存在的字符串字段（strReplace 不新建字段）")
+            current = container[key]
+            if not isinstance(current, str):
+                raise _op_error(
+                    i, kind,
+                    "字段 %s 的类型是 %s，不是字符串" % (_fmt_keypath(path), type(current).__name__),
+                    "strReplace 只接受已存在的字符串字段；非字符串改用 set")
+            hits = current.count(old)
+
+            def _newline_hint():
+                norm = current.replace("\r\n", "\n").count(old.replace("\r\n", "\n"))
+                if norm:
+                    return ("；归一 CRLF→LF 后可命中 %d 处 —— 存在换行差异"
+                            "（字段与 old 的 CRLF/LF 不一致），strReplace 不做隐式换行改写" % norm)
+                return ""
+
+            if expect_all:
+                if hits < 1:
+                    raise _op_error(
+                        i, kind,
+                        "`old` 在当前字段命中 0 次（expect: \"all\" 要求至少命中 1 次）%s" % _newline_hint(),
+                        "old 与字段真实文本不一致，或该字段根本没有这段内容")
+            elif hits != expect:
+                raise _op_error(
+                    i, kind,
+                    "`old` 命中 %d 次，与 expect=%d 不符%s" % (hits, expect, _newline_hint()),
+                    "expect 必须等于实际命中次数；多处替换用 --expect 对应的正整数或 \"all\"")
+            if old != new:
+                container[key] = (current.replace(old, new) if expect_all
+                                  else current.replace(old, new, expect))
         else:
             raise ValueError("第 %d 个 op 类型未知: %r" % (i, kind))
     return obj
@@ -4732,15 +4876,96 @@ def _cmd_patch_locked(args) -> int:
 # --------------------------------------------------------------------------- #
 # schema（查设计器控件注册表）
 # --------------------------------------------------------------------------- #
-def _obs_root(controls: str, observed: str) -> str:
-    """定「实测语料根」：显式 `--observed ROOT` 用 ROOT；缺省由 `--controls` 反推工程 wb 根。
+_SCHEMA_SKIP_DIRS = frozenset({".git", "target", "node_modules", "dist", "build"})
+_SCHEMA_WALK_DEPTH = 5
+_SCHEMA_DIR_BUDGET = 2000
 
-    `controls` 约定在 `<工程>/wb/system/controls.json` ⇒ wb 根 = 其**上两级**目录
-    （实测语料取 `<wb>/modules/**/*.xwl`）。
+
+def _schema_controls_candidates(start_dir):
+    """为 `schema` 独立探测 `controls.json`（不改 `_find_upward`，不与 var.json 共用）。
+
+    向上：只认 `wb/system/controls.json`，或同父级存在 `modules/` 的 `system/controls.json`；
+    向下：深度 ≤ `_SCHEMA_WALK_DEPTH`、`sorted(dirnames)` 保确定性顺序、跳过
+    `.git`/`target`/`node_modules`/`dist`/`build`，目录遍历预算 `_SCHEMA_DIR_BUDGET`
+    （超限停止并由调用方报需显式 `--controls`）。
+    返回 `(candidates, truncated, visited)`：候选为去重后的绝对路径。
+    """
+    out = []
+    seen = set()
+
+    def _add(path):
+        ap = os.path.abspath(path)
+        key = os.path.normcase(ap)
+        if key not in seen:
+            seen.add(key)
+            out.append(ap)
+
+    root = os.path.abspath(start_dir)
+    d = root
+    while True:
+        cand = os.path.join(d, "wb", "system", "controls.json")
+        if os.path.isfile(cand):
+            _add(cand)
+        sys_cand = os.path.join(d, "system", "controls.json")
+        if os.path.isfile(sys_cand) and os.path.isdir(os.path.join(d, "modules")):
+            _add(sys_cand)
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+
+    visited = 0
+    truncated = False
+    queue = collections.deque([(root, 0)])
+    while queue:
+        d, depth = queue.popleft()
+        visited += 1
+        if visited > _SCHEMA_DIR_BUDGET:
+            truncated = True
+            break
+        cand = os.path.join(d, "wb", "system", "controls.json")
+        if os.path.isfile(cand):
+            _add(cand)
+        sys_cand = os.path.join(d, "system", "controls.json")
+        if os.path.isfile(sys_cand) and os.path.isdir(os.path.join(d, "modules")):
+            _add(sys_cand)
+        if depth >= _SCHEMA_WALK_DEPTH:
+            continue
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for name in names:
+            if name in _SCHEMA_SKIP_DIRS:
+                continue
+            sub = os.path.join(d, name)
+            try:
+                if os.path.isdir(sub) and not os.path.islink(sub):
+                    queue.append((sub, depth + 1))
+            except OSError:
+                continue
+    return out, truncated, visited
+
+
+def _obs_root(controls: str, observed: str) -> str:
+    """定「实测语料根」：显式 `--observed ROOT` 用 ROOT；缺省只在可推导时由 `--controls` 反推。
+
+    仅当 `controls` 形如 `.../wb/system/controls.json`，或 `system` 的同父级存在 `modules/` 时
+    才推导语料根；否则拒绝盲猜（抛 ValueError，由 `cmd_schema` 转 rc=2 提示显式 `--observed ROOT`）。
     """
     if observed and observed != "__auto__":
         return os.path.abspath(observed)
-    return os.path.dirname(os.path.dirname(os.path.abspath(controls)))
+    p = os.path.abspath(controls)
+    sysdir = os.path.dirname(p)
+    root = os.path.dirname(sysdir)
+    if (os.path.basename(sysdir).lower() == "system"
+            and os.path.basename(root).lower() == "wb"):
+        return root
+    if os.path.isdir(os.path.join(root, "modules")):
+        return root
+    raise ValueError(
+        "无法从 controls 路径 %s 自动推导语料根（既不是 .../wb/system/controls.json，"
+        "同父级也没有 modules/）—— 拒绝盲猜，请显式给 --observed ROOT" % p)
 
 
 def _scan_observed(root: str, type_name: str, reg_cfg: dict) -> dict:
@@ -4823,9 +5048,29 @@ def cmd_schema(args) -> int:
     if want_obs is not None and (args.list or getattr(args, "tree", False)):
         print("[FAIL] `--observed` 针对一个具体控件类型，不能与 `--list` / `--tree` 同用")
         return 2
+    controls = getattr(args, "controls", None)
+    if controls is None:
+        cands, truncated, _visited = _schema_controls_candidates(os.getcwd())
+        if truncated:
+            print("[FAIL] 自动探测 controls.json 时目录遍历超过预算（%d 个目录）—— 请用 --controls 显式指定%s"
+                  % (_SCHEMA_DIR_BUDGET,
+                     ("；已发现候选：%s" % "；".join(cands)) if cands else ""))
+            return 2
+        if not cands:
+            print("[FAIL] 未自动找到 controls.json（向上只认 wb/system/controls.json 或同父级含 modules/ 的 "
+                  "system/controls.json；向下限 5 层）—— 请用 --controls 显式指定")
+            return 2
+        if len(cands) > 1:
+            print("[FAIL] 自动发现 %d 份 controls.json，拒绝猜测（即使内容相同也不放行）：" % len(cands))
+            for _cand in cands:
+                print("  - " + _cand)
+            print("请用 --controls 显式指定其中一份")
+            return 2
+        controls = cands[0]
+        print("[note] 自动定位 controls.json: %s" % controls, file=sys.stderr)
     try:
         # `utf-8-sig`：带 UTF-8 BOM 的注册表是 Windows 手工编辑的常见形态，⛔ 不该被判"读不了"。
-        reg = json.load(open(args.controls, "r", encoding="utf-8-sig"))
+        reg = json.load(open(controls, "r", encoding="utf-8-sig"))
     except Exception as exc:  # noqa: BLE001
         print(f"[FAIL] 读注册表失败: {exc}")
         return 2
@@ -4915,7 +5160,12 @@ def cmd_schema(args) -> int:
 
     obs = None
     if want_obs is not None:
-        obs = _scan_observed(_obs_root(args.controls, args.observed), args.type, cfg)
+        try:
+            obs_root = _obs_root(controls, want_obs)
+        except ValueError as exc:
+            print("[FAIL] %s" % exc)
+            return 2
+        obs = _scan_observed(obs_root, args.type, cfg)
 
     if want_json:
         out = collections.OrderedDict()
@@ -5021,6 +5271,7 @@ def _path_preview_body(v: str, decl_len: int) -> str:
 
 def cmd_paths(args) -> int:
     """列出可编辑字段的位置：sql / totalSql / serverScript / url（给 patch 的 path 用）。"""
+    want_json = getattr(args, "json", False)
     try:
         text, _has_bom, obj = load_xwl(args.file)
     except XwlLoadError as exc:
@@ -5048,18 +5299,39 @@ def cmd_paths(args) -> int:
             # 注意必须带 "configs" 一层：iter_nodes 给出的 path 指向**节点本身**，
             # 而 sql / serverScript 是节点 `configs` 下的键。漏掉这一层时 patch 不会报错，
             # 而是把字段写到节点根上（静默语义损坏）。
+            raw_path = list(path) + ["configs", k]
             raw = "[" + ", ".join(json.dumps(x) if isinstance(x, str) else str(x)
-                                  for x in path + ["configs", k]) + "]"
+                                  for x in raw_path) + "]"
             if isinstance(iid, str) and iid:
                 at = "[" + ", ".join(json.dumps(x) for x in ["@" + iid, "configs", k]) + "]"
             else:
                 at = "（该节点无 itemId，只能用原路径）"
             dup = iid_count.get(iid, 0) if isinstance(iid, str) else 0
-            rows.append((k, t, iid, raw, at, len(v), dup, v))
+            rows.append((k, t, iid, raw, at, len(v), dup, v, raw_path))
 
     if not rows:
+        if want_json:
+            print(json.dumps({"file": args.file, "items": []}, ensure_ascii=False, indent=2))
+            return 1
         print("（没有 sql / totalSql / serverScript / url 字段）")
         return 1
+
+    if want_json:
+        items = []
+        for k, t, iid, _raw, _at, ln, dup, val, raw_path in rows:
+            iid_ok = isinstance(iid, str) and bool(iid)
+            items.append({
+                "field": k,
+                "type": t,
+                "itemId": iid if iid_ok else None,
+                "length": ln,
+                "raw_path": raw_path,
+                "at_path": (["@" + iid, "configs", k] if (iid_ok and dup == 1) else None),
+                "dup_count": dup,
+                "preview": _path_preview_body(val, ln),
+            })
+        print(json.dumps({"file": args.file, "items": items}, ensure_ascii=False, indent=2))
+        return 0
 
     dup_any = False
     # ⭐ 序 10：**同一 `itemId` 只打一次**点名告警（按 itemId 归并）。
@@ -5068,7 +5340,7 @@ def cmd_paths(args) -> int:
     #   ⛔ 归并**不许降信息量**（那三条要点全部保留），⛔ 也不许给后续行新造"无推荐"的第三种形态
     #     （那会被 `@写法 : 需点名` 之外的标记误伤）—— 后续行就是**什么都不打**。
     dup_warned: set = set()
-    for k, t, iid, raw, at, ln, dup, val in rows:
+    for k, t, iid, raw, at, ln, dup, val, _raw_path in rows:
         print(f"{k}  ({t}, itemId={iid!r}, {ln} 字符)")
         print(f"   原路径 : {raw}")
         print(_PATH_PREVIEW_PREFIX + _path_preview_body(val, ln))
@@ -9864,7 +10136,7 @@ def build_parser() -> argparse.ArgumentParser:
     pt = sub.add_parser("patch", help="结构级编辑：改对象 + 按设计器规则整份重建（推荐）。"
                                       "产出**永远是设计器原样**（所以没有 --safe）",
                         formatter_class=argparse.RawDescriptionHelpFormatter,
-                        epilog="ops.json 是操作数组，path 是「键 / 数组下标」的列表，五种 op：\n"
+                        epilog="ops.json 是操作数组，path 是「键 / 数组下标」的列表，六种 op：\n"
                                "  [\n"
                                "    {\"op\": \"set\", \"path\": [\"title\"], \"value\": \"新标题\"},\n"
                                "    {\"op\": \"set\", \"path\": [\"@dataprovider\", \"configs\", \"sql\"],\n"
@@ -9878,10 +10150,13 @@ def build_parser() -> argparse.ArgumentParser:
                                "    {\"op\": \"delete\", \"path\": [\"children\", 0, \"children\"], \"index\": 3},\n"
                                "    {\"op\": \"insertKey\", \"path\": [\"@panel1\", \"configs\", \"itemId\"],\n"
                                "     \"value\": \"p1\", \"before\": \"hidden\"},\n"
+                               "    {\"op\": \"strReplace\", \"path\": [\"@btn1\", \"events\", \"click\"],\n"
+                               "     \"old\": \"旧文案\", \"new\": \"新文案\", \"expect\": 1},\n"
                                "    {\"op\": \"set\", \"path\": [\"@panel1\", \"configs\", \"newKey\"],\n"
                                "     \"value\": \"v\", \"create\": true}\n"
                                "  ]\n"
                                "insertKey 把对象键插到指定位置（before/after/index 三选一，缺省末尾）：键已存在则改值并移到该位置，键不存在则建在该位置（自授权，新建的键会以 [note] 列出来可见）。⚠️ 拼块（多条 insertKey）用 before:<固定兄弟>（正序）或 index 递增；⛔ 别共用 after:／同一 index（会逆序）。\n"
+                               "strReplace 对已存在的字符串字段做局部替换：old 非空、new 可为 \"\" 删除、expect 缺省 1（正整数或 \"all\"）；old==new 幂等；精确匹配不做 \\r\\n→\\n 改写，归一后可命中会在报错中提示换行差异。\n"
                                "ops 按顺序执行，path 按执行到那一步时的结构解释。\n"
                                "set 到**原本不存在的键**默认被拒绝（rc=2）：要么给该 op 加 \"create\": true（这是逃生开关，逐条放行）、要么命令行加 --allow-new-key（全局放行）；写到已存在的键上不受影响。\n"
                                "\n"
@@ -9890,7 +10165,8 @@ def build_parser() -> argparse.ArgumentParser:
                                "  [\"@外\", \"@内\", …]          串联 @，后一段只在上一段子树里找\n"
                                "  [\"@名字\", \"children\", 0]     按父子关系只改真正要改的那个")
     pt.add_argument("file", help="要修改的 .xwl 文件")
-    pt.add_argument("--ops", required=True, help="ops JSON 文件：set/insertKey/insert/append/delete 的数组")
+    pt.add_argument("--ops", required=True,
+                    help="ops JSON 文件：set/insertKey/insert/append/delete/strReplace 的数组")
     pt.add_argument("--indent", type=int, default=1, help="缩进因子（设计器固定用 1，一般不用改）")
     pt.add_argument("--eol", choices=["auto", "lf", "crlf"], default="auto",
                     help="换行：auto=沿用原文件（只有一种换行就沿用它；混用时只在 CRLF/LF 取多数、"
@@ -9923,6 +10199,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     pa = sub.add_parser("paths", help="列出可编辑字段位置（sql / totalSql / serverScript / url），供 patch 用")
     pa.add_argument("file", help="要列出可编辑字段的 .xwl 文件")
+    pa.add_argument("--json", action="store_true",
+                    help="以 JSON 输出（file 与 items；每项含 field/type/itemId/length/raw_path/at_path/"
+                         "dup_count/preview）")
     pa.set_defaults(func=cmd_paths)
 
     n = sub.add_parser("new", help="从零生成一个 xwl 文件（内置设计器骨架，不需要种子文件）")
@@ -9997,7 +10276,9 @@ def build_parser() -> argparse.ArgumentParser:
                                "例：\n"
                                "  xwl.py schema button --controls <工程>/wb/system/controls.json --skeleton")
     sc.add_argument("type", nargs="?", help="控件 id，如 button / grid / store；省略需配 --list")
-    sc.add_argument("--controls", required=True, help="设计器控件注册表路径（工程里是 wb/system/controls.json）")
+    sc.add_argument("--controls",
+                    help="设计器控件注册表路径（工程里是 wb/system/controls.json）；"
+                         "省略时从 cwd 向上/向下有限探测，命中唯一一份才用、多份冲突拒绝猜测")
     sc.add_argument("--list", action="store_true", help="列出全部控件 id")
     sc.add_argument("--tree", action="store_true", help="按设计器面板分组打印控件树（含库/容器标记）")
     sc.add_argument("--skeleton", action="store_true", help="顺便输出设计器同款最小骨架节点")

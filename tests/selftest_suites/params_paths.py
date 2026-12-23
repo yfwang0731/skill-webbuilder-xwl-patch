@@ -182,6 +182,7 @@ def _check_params_paths(tmp, node, failures, write) -> None:
     failures.extend(_xwl_string_control_cases(tmp))
     # 1.9.2：--list-fields 显式坏注册表降级、grid→store 静态关联、JS 真假引用共享提取器
     failures.extend(_check_param_binding_and_list_fields(tmp))
+    failures.extend(_paths_json_cases(tmp))
 
 
 def _xwl_string_control_cases(tmp):
@@ -960,4 +961,120 @@ def _check_param_binding_and_list_fields(tmp):
     print("[ok]  list_fields_degradation/grid_store_association/js_reference_filter/requestag_fixed_url：list-fields 降级可见且单次读取、"
           "grid→store 唯一正例与歧义/多 store/非槽位负例、JS 真假引用共享提取器")
     return []
+
+
+def _paths_json_cases(tmp):
+    """UX03 `paths --json` 机器可读输出契约（字段完整/唯一与重名 at_path/空字段仍合法 JSON）。"""
+    fail = []
+    long_script = "x" * 130
+    obj = {"title": "json页", "children": [
+        {"type": "dataprovider", "configs": {"itemId": "dp1", "sql": "select * from T",
+                                             "totalSql": "select count(*) from T"}, "children": []},
+        {"type": "panel", "configs": {"itemId": "p1", "serverScript": "var a=1;\nvar b=2;"},
+         "children": []},
+        {"type": "store", "configs": {"itemId": "dup", "url": "m?xwl=demo/a"}, "children": []},
+        {"type": "store", "configs": {"itemId": "dup", "url": "m?xwl=demo/b"}, "children": []},
+        {"type": "store", "configs": {"url": "m?xwl=demo/c"}, "children": []},
+        {"type": "panel", "configs": {"itemId": "ln", "serverScript": long_script}, "children": []},
+    ]}
+    p = os.path.join(tmp, "paths_json.xwl")
+    with open(p, "w", encoding="utf-8", newline="") as fh:
+        fh.write(xwl.dumps_designer(obj, 1, CRLF))
+    rc, out, err = _run_cli(["paths", p, "--json"])
+    if rc != 0:
+        fail.append("paths --json rc=%s（应 0）：%s" % (rc, _cli_text(out, err)))
+        return fail
+    try:
+        payload = json.loads(out)
+    except Exception as exc:  # noqa: BLE001
+        fail.append("paths --json 输出不是合法 JSON：%s\n%s" % (exc, out))
+        return fail
+    if not isinstance(payload, dict) or set(payload) != {"file", "items"}:
+        fail.append("paths --json 顶层字段集合应为 file/items，实得 %r" % (sorted(payload) if isinstance(payload, dict) else type(payload).__name__,))
+        return fail
+    if payload.get("file") != p:
+        fail.append("paths --json 的 file 不等于 args.file：%r" % (payload.get("file"),))
+    items = payload.get("items")
+    if not isinstance(items, list):
+        fail.append("paths --json 的 items 不是数组")
+        return fail
+    want_keys = {"field", "type", "itemId", "length", "raw_path", "at_path", "dup_count", "preview"}
+    for it in items:
+        if not isinstance(it, dict) or set(it) != want_keys:
+            fail.append("paths --json item 字段集合不符：%r" % (sorted(it) if isinstance(it, dict) else it,))
+            break
+    if len(items) != 7:
+        fail.append("paths --json items 条数应为 7，实得 %d" % len(items))
+
+    def _find(field, item_id, url=None):
+        for it in items:
+            if it.get("field") == field and it.get("itemId") == item_id:
+                if url is None or any(seg == url for seg in it.get("raw_path") or []):
+                    return it
+        return None
+
+    sql_item = _find("sql", "dp1")
+    if sql_item is None:
+        fail.append("paths --json 缺 dp1.sql 项")
+    else:
+        if sql_item.get("type") != "dataprovider":
+            fail.append("dp1.sql 的 type 应为 dataprovider：%r" % sql_item.get("type"))
+        if sql_item.get("length") != len("select * from T"):
+            fail.append("dp1.sql length 不符：%r" % sql_item.get("length"))
+        if sql_item.get("raw_path") != ["children", 0, "configs", "sql"]:
+            fail.append("dp1.sql raw_path 未含 configs 层：%r" % (sql_item.get("raw_path"),))
+        if sql_item.get("at_path") != ["@dp1", "configs", "sql"]:
+            fail.append("dp1.sql at_path 不符：%r" % (sql_item.get("at_path"),))
+        if sql_item.get("dup_count") != 1:
+            fail.append("dp1.sql dup_count 应为 1：%r" % sql_item.get("dup_count"))
+        if sql_item.get("preview") != xwl._path_preview_body("select * from T", len("select * from T")):
+            fail.append("dp1.sql preview 未复用 _path_preview_body")
+    for it in [x for x in items if x.get("itemId") == "dup"]:
+        if it.get("dup_count") != 2 or it.get("at_path") is not None:
+            fail.append("重名 itemId=dup 的 dup_count/at_path 不符：%r" % (it,))
+    noid = [x for x in items if x.get("itemId") is None]
+    if len(noid) != 1:
+        fail.append("无 itemId 节点应产生 1 项 itemId=null，实得 %d" % len(noid))
+    else:
+        it = noid[0]
+        if it.get("field") != "url" or it.get("at_path") is not None or it.get("dup_count") != 0:
+            fail.append("无 itemId 项的 field/at_path/dup_count 不符：%r" % (it,))
+        if it.get("raw_path") != ["children", 4, "configs", "url"]:
+            fail.append("无 itemId 项 raw_path 不符：%r" % (it.get("raw_path"),))
+    ln_item = _find("serverScript", "ln")
+    if ln_item is None:
+        fail.append("paths --json 缺 ln.serverScript 项")
+    else:
+        if ln_item.get("length") != 130:
+            fail.append("ln.serverScript length 应为 130：%r" % ln_item.get("length"))
+        if ln_item.get("preview") != xwl._path_preview_body(long_script, 130):
+            fail.append("ln.serverScript preview 截断口径不符")
+        if "…（共 130 字符）" not in (ln_item.get("preview") or ""):
+            fail.append("ln.serverScript preview 未显示截断标记：%r" % ln_item.get("preview"))
+
+    empty = os.path.join(tmp, "paths_json_empty.xwl")
+    with open(empty, "w", encoding="utf-8", newline="") as fh:
+        fh.write(xwl.dumps_designer({"title": "空", "children": []}, 1, CRLF))
+    rc_e, out_e, err_e = _run_cli(["paths", empty, "--json"])
+    if rc_e != 1:
+        fail.append("空字段 paths --json rc=%s（应 1）：%s" % (rc_e, _cli_text(out_e, err_e)))
+    try:
+        payload_e = json.loads(out_e)
+        if payload_e != {"file": empty, "items": []}:
+            fail.append("空字段 paths --json 输出不符：%r" % (payload_e,))
+    except Exception as exc:  # noqa: BLE001
+        fail.append("空字段 paths --json 不是合法 JSON：%s\n%s" % (exc, out_e))
+    rc_t, out_t, err_t = _run_cli(["paths", empty])
+    if rc_t != 1 or "没有 sql / totalSql / serverScript / url 字段" not in out_t:
+        fail.append("默认文本输出未保持不变（空字段 rc=%s）：%s" % (rc_t, _cli_text(out_t, err_t)))
+    rc_d, out_d, err_d = _run_cli(["paths", p])
+    if rc_d != 0 or "原路径 :" not in out_d or out_d.lstrip().startswith("{"):
+        fail.append("paths 默认文本输出回归（rc=%s）：%s" % (rc_d, _cli_text(out_d, err_d)))
+    src = open(os.path.join(SKILL_ROOT, "scripts", "xwl.py"), encoding="utf-8").read()
+    cp_body = src.split("def cmd_paths(")[1].split("\ndef ")[0]
+    if "_iter_controls(" not in cp_body:
+        fail.append("_iter_controls( 不在 cmd_paths 函数体内（同源断言被破坏）")
+    if not fail:
+        print("[ok]  paths --json：字段完整、唯一/重名 at_path、itemId=null、preview 截断复用、空字段合法 JSON + rc=1、文本输出不变")
+    return fail
 

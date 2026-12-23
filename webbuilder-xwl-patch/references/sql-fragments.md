@@ -436,7 +436,7 @@ python -B $Xwl params $PagePath --strict --module-root $ModuleRoot
   > 少量告警是「由调用方传入」的正常场景，或 serverScript 误用 `{#…#}`。
   > 这类告警要**结合调用方判断**，不要一律当成错误。
 
-- **`patch`** —— 改 SQL / 结构走 `ops.json`（操作数组），五种 `op`：`set` / `insertKey` / `insert` / `append` / `delete`；**`ops` 按顺序执行**，`path` 按执行到那一步时的结构解释。对象键优先用 `@itemId`，重名时**不猜顺序**（用 `@名字#N` 点名第 N 个、或**串联 `@`** 缩小范围）。
+- **`patch`** —— 改 SQL / 结构走 `ops.json`（操作数组），六种 `op`：`set` / `insertKey` / `insert` / `append` / `delete` / `strReplace`；**`ops` 按顺序执行**，`path` 按执行到那一步时的结构解释。对象键优先用 `@itemId`，重名时**不猜顺序**（用 `@名字#N` 点名第 N 个、或**串联 `@`** 缩小范围）。字段内局部字符串替换用 `strReplace`（`old` 非空、`new` 可为空串、`expect` 默认 1 或 `"all"`），它不做隐式换行改写。
   值里的 JS / SQL 用**单引号**；完整示例见 `xwl.py patch --help`。
   SQL 要整行删掉或整行改写时，用 `patch` 改 `configs.sql` 的整段值。续行由序列化器按设计器规则重建。`edit` 不提供续行开关。
 

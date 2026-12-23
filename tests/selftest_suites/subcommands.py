@@ -1614,6 +1614,7 @@ def _check_subcommands_tail(tmp, failures) -> None:
 
     if doc_fail:
         failures.extend(doc_fail)
+    failures.extend(_schema_autodetect_cases(tmp))
 
 _GUARD10_FIXTURE = {"children": [
     {"id": "button", "general": {"design": True, "xtype": "button"},
@@ -1626,4 +1627,195 @@ _GUARD11_FIXTURE = {"children": [
      "configs": {"itemId": {"type": "string"}, "title": {"type": "string"}},
      "events": {}},
 ]}
+
+
+def _schema_autodetect_cases(tmp):
+    """UX02 `schema` 独立自动探测 / 多 webapp 冲突 / 预算 / `_obs_root` 保护 / bc12 裸 Namespace 兼容。"""
+    fail = []
+    reg_body = json.dumps({"children": [{
+        "id": "button", "general": {"design": True, "xtype": "button"},
+        "configs": {"itemId": {"type": "string"}, "text": {"type": "string"}},
+        "events": {"click": {"type": ""}}}]}, ensure_ascii=False)
+    want_keys = {"type", "lib", "libname", "xtype", "extClass", "container",
+                 "inPanel", "configs", "events"}
+
+    def _write_controls(path, body=None):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(reg_body if body is None else body)
+        return path
+
+    def _run_cli_cwd(argv, cwd):
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+        pr = _cap_run([sys.executable, "-B", os.path.join(SKILL_ROOT, "scripts", "xwl.py"), *argv],
+                      cwd=cwd, timeout=120, env=env)
+        return pr.returncode, (pr.stdout or ""), (pr.stderr or "")
+
+    def _run_in(cwd, **kw):
+        old = os.getcwd()
+        out, err = io.StringIO(), io.StringIO()
+        ns = type("NS", (), dict(type="button", list=False, tree=False, skeleton=False,
+                                 json=True, **kw))()
+        try:
+            os.chdir(cwd)
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    rc = xwl.cmd_schema(ns)
+                except Exception as exc:  # noqa: BLE001
+                    rc = None
+                    err.write("EXC:%s:%s" % (type(exc).__name__, exc))
+        finally:
+            os.chdir(old)
+        return rc, out.getvalue(), err.getvalue()
+
+    # 1) 显式 --controls：零自动定位提示，且即使 cwd 有可探测项目也只用显式
+    proj = os.path.join(tmp, "sa_proj")
+    reg_proj = _write_controls(os.path.join(proj, "wb", "system", "controls.json"))
+    os.makedirs(os.path.join(proj, "wb", "modules", "sub"), exist_ok=True)
+    reg_other = _write_controls(os.path.join(tmp, "sa_other", "controls.json"))
+    rc, out, err = _run_cli_cwd(["schema", "button", "--controls", reg_other, "--json"], proj)
+    if rc != 0 or "自动定位" in err or "自动定位" in out:
+        fail.append("显式 --controls 不应自动定位或提示（rc=%s err=%r）" % (rc, err))
+    try:
+        if set(json.loads(out)) != want_keys:
+            fail.append("显式 --controls 的 schema --json 顶层键集合变化")
+    except Exception as exc:  # noqa: BLE001
+        fail.append("显式 --controls 输出不是 JSON：%s" % exc)
+
+    # 2) bc12 裸 Namespace（无 observed 等属性）
+    rc, out, err = _run_in(tmp, controls=reg_other)
+    if rc != 0:
+        fail.append("裸 Namespace controls=... 调用失败 rc=%s：%s" % (rc, err))
+    else:
+        try:
+            payload = json.loads(out)
+            if set(payload) != want_keys:
+                fail.append("裸 Namespace schema --json 顶层键集合变化：%r" % sorted(payload))
+        except Exception as exc:  # noqa: BLE001
+            fail.append("裸 Namespace 输出不是 JSON：%s" % exc)
+
+    # 3) cwd 向上：从 wb/modules/sub 与 cwd=wb 两种位置
+    for label, cwd in (("wb/modules/sub", os.path.join(proj, "wb", "modules", "sub")),
+                       ("wb 本身", os.path.join(proj, "wb"))):
+        rc, out, err = _run_cli_cwd(["schema", "button", "--json"], cwd)
+        if rc != 0:
+            fail.append("向上探测（%s）rc=%s：%s" % (label, rc, err or out))
+            continue
+        if "自动定位 controls.json" not in err or os.path.basename(reg_proj) not in err:
+            fail.append("向上探测（%s）stderr 缺 [note] 自动定位：%r" % (label, err))
+        if "自动定位" in out or not out.lstrip().startswith("{"):
+            fail.append("向上探测（%s）stdout 被提示污染或不是 JSON：%r" % (label, out[:120]))
+        try:
+            if set(json.loads(out)) != want_keys:
+                fail.append("向上探测（%s）--json 顶层键集合变化" % label)
+        except Exception as exc:  # noqa: BLE001
+            fail.append("向上探测（%s）输出不是 JSON：%s" % (label, exc))
+
+    # 4) 非 wb 布局：system/controls.json 同父级有 modules/
+    custom = os.path.join(tmp, "sa_custom")
+    reg_custom = _write_controls(os.path.join(custom, "system", "controls.json"))
+    os.makedirs(os.path.join(custom, "modules", "x"), exist_ok=True)
+    rc, out, err = _run_in(os.path.join(custom, "modules", "x"))
+    if rc != 0 or "自动定位 controls.json" not in err:
+        fail.append("同父级 modules/ 的 system/controls.json 未识别（rc=%s err=%r out=%r）"
+                    % (rc, err, out[:120]))
+
+    # 5) 向下有限扫描：深度 2 命中；深度 6 不命中（rc=2 提示显式 --controls）
+    down = os.path.join(tmp, "sa_down")
+    reg_down = _write_controls(os.path.join(down, "app1", "wb", "system", "controls.json"))
+    os.makedirs(down, exist_ok=True)
+    rc, out, err = _run_cli_cwd(["schema", "button", "--json"], down)
+    if rc != 0 or reg_down.replace("\\", "/") not in err.replace("\\", "/"):
+        fail.append("向下探测深度 2 未命中唯一 controls（rc=%s err=%r）" % (rc, err))
+    deep = os.path.join(tmp, "sa_deep")
+    _write_controls(os.path.join(deep, "a", "b", "c", "d", "e", "f", "wb", "system", "controls.json"))
+    os.makedirs(deep, exist_ok=True)
+    rc, out, err = _run_cli_cwd(["schema", "button", "--json"], deep)
+    if rc != 2 or "--controls" not in (out + err):
+        fail.append("向下探测深度 6 不应命中且应 rc=2 提示 --controls（rc=%s out=%r err=%r）"
+                    % (rc, out[:160], err[:160]))
+
+    # 6) 多 webapp 冲突：即使内容哈希相同也 rc=2 列候选、sorted 确定性顺序
+    multi = os.path.join(tmp, "sa_multi")
+    _write_controls(os.path.join(multi, "zz", "wb", "system", "controls.json"))
+    _write_controls(os.path.join(multi, "aa", "wb", "system", "controls.json"))
+    os.makedirs(multi, exist_ok=True)
+    r1, o1, e1 = _run_cli_cwd(["schema", "button", "--json"], multi)
+    r2, o2, e2 = _run_cli_cwd(["schema", "button", "--json"], multi)
+    both = o1 + e1
+    if r1 != 2 or r2 != 2:
+        fail.append("多 webapp 冲突应 rc=2，实得 %s/%s" % (r1, r2))
+    if "aa" + os.sep not in both or "zz" + os.sep not in both:
+        fail.append("多 webapp 冲突未列出全部候选：%s" % both[:300])
+    if both.find("aa" + os.sep) > both.find("zz" + os.sep):
+        fail.append("多 webapp 候选顺序未按 sorted 目录名（aa 应在 zz 前）：%s" % both[:300])
+    if "拒绝猜测" not in both and "不猜" not in both:
+        fail.append("多 webapp 冲突未声明拒绝猜测：%s" % both[:300])
+    if (o1, e1) != (o2, e2):
+        fail.append("多 webapp 冲突输出不确定")
+    # 显式 --controls 在冲突 cwd 下仍成功且无自动定位提示
+    rc, out, err = _run_cli_cwd(
+        ["schema", "button", "--controls", os.path.join(multi, "aa", "wb", "system", "controls.json"),
+         "--json"], multi)
+    if rc != 0 or "自动定位" in err:
+        fail.append("冲突 cwd 下显式 --controls 应 rc=0 且零提示（rc=%s err=%r）" % (rc, err))
+
+    # 7) 目录遍历预算：默认 2000 / 深度 5；超预算 rc=2 提示显式 --controls
+    if (getattr(xwl, "_SCHEMA_DIR_BUDGET", None) != 2000
+            or getattr(xwl, "_SCHEMA_WALK_DEPTH", None) != 5):
+        fail.append("探测预算/深度常量不符：%r/%r"
+                    % (getattr(xwl, "_SCHEMA_DIR_BUDGET", None), getattr(xwl, "_SCHEMA_WALK_DEPTH", None)))
+    budget_root = os.path.join(tmp, "sa_budget")
+    for i in range(8):
+        os.makedirs(os.path.join(budget_root, "d%d" % i), exist_ok=True)
+    rc, out, err = (None, "", "")
+    if hasattr(xwl, "_SCHEMA_DIR_BUDGET"):
+        old_budget = xwl._SCHEMA_DIR_BUDGET
+        try:
+            xwl._SCHEMA_DIR_BUDGET = 3
+            rc, out, err = _run_in(budget_root)
+        finally:
+            xwl._SCHEMA_DIR_BUDGET = old_budget
+    if rc != 2 or "预算" not in (out + err) or "--controls" not in (out + err):
+        fail.append("超目录预算应 rc=2 并提示显式 --controls（rc=%s out=%r err=%r）"
+                    % (rc, out[:160], err[:160]))
+
+    # 8) _obs_root 边界保护
+    try:
+        got_wb = xwl._obs_root(reg_proj, "__auto__")
+        if os.path.normcase(got_wb) != os.path.normcase(os.path.abspath(os.path.join(proj, "wb"))):
+            fail.append("_obs_root 对 wb/system/controls.json 推导错误：%r" % got_wb)
+        got_custom = xwl._obs_root(reg_custom, "__auto__")
+        if os.path.normcase(got_custom) != os.path.normcase(os.path.abspath(custom)):
+            fail.append("_obs_root 对同父级 modules/ 推导错误：%r" % got_custom)
+        explicit = os.path.join(tmp, "sa_obs_explicit")
+        if xwl._obs_root(reg_other, explicit) != os.path.abspath(explicit):
+            fail.append("_obs_root 显式 --observed ROOT 未直接采用")
+        orphan = _write_controls(os.path.join(tmp, "sa_orphan", "controls.json"))
+        try:
+            xwl._obs_root(orphan, "__auto__")
+            fail.append("_obs_root 对无 wb/modules 的 orphan 路径未拒绝盲猜")
+        except ValueError as exc:
+            if "--observed ROOT" not in str(exc):
+                fail.append("_obs_root 拒绝文案未提示 --observed ROOT：%s" % exc)
+        rc, out, err = _run_cli_cwd(["schema", "button", "--controls", orphan, "--observed", "--json"],
+                                    tmp)
+        if rc != 2 or "--observed ROOT" not in (out + err):
+            fail.append("CLI --observed 缺省推导保护应 rc=2 提示 --observed ROOT（rc=%s out=%r err=%r）"
+                        % (rc, out[:160], err[:160]))
+    except Exception as exc:  # noqa: BLE001
+        fail.append("_obs_root 边界用例自身出错：%s: %s" % (type(exc).__name__, exc))
+
+    # 9) _find_upward 未被破坏
+    probe = os.path.join(proj, "wb", "system", "probe.txt")
+    if os.path.normcase(str(xwl._find_upward(probe, os.path.join("system", "controls.json")))) \
+            != os.path.normcase(os.path.abspath(reg_proj)):
+        fail.append("_find_upward 行为被改变（从文件位置向上找 system/controls.json 失败）")
+    if os.path.normcase(str(xwl.discover_controls(reg_proj))) != os.path.normcase(os.path.abspath(reg_proj)):
+        fail.append("discover_controls 行为被改变")
+
+    if not fail:
+        print("[ok]  UX02 schema：显式零提示/向上与向下探测/深度 5 与 2000 预算/多 webapp 冲突列候选/"
+              "唯一命中 [note] 走 stderr/9 键不变/_obs_root 边界保护/_find_upward 未动/裸 Namespace 兼容")
+    return fail
 

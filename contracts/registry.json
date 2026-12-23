@@ -245,10 +245,10 @@
       "order_type": "semantic",
       "derive": {
         "fn": "derive.ops_sequence",
-        "args": { "op_enum": ["set", "insertKey", "insert", "append", "delete"], "order_source": "执行序不可重排" }
+        "args": { "op_enum": ["set", "insertKey", "insert", "append", "delete", "strReplace"], "order_source": "执行序不可重排" }
       },
       "consistency": [
-        "op in (set,insertKey,insert,append,delete)",
+        "op in (set,insertKey,insert,append,delete,strReplace)",
         "path 为键/下标列表",
         "执行序不可重排"
       ],

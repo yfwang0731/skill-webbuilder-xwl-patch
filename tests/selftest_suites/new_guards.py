@@ -44,7 +44,7 @@ def _cap(fn):
     _CAP_FN_NAMES.add(fn.__name__)
     return fn
 
-_OPS_AUTH = ["set", "insertKey", "insert", "append", "delete"]
+_OPS_AUTH = ["set", "insertKey", "insert", "append", "delete", "strReplace"]
 
 def _dump(obj, path):
     """按设计器格式（缩进 1、CRLF）写一份 `.xwl` 夹具；父目录自动建。"""
@@ -629,6 +629,7 @@ def _check_new_guards(tmp, node, failures, write) -> None:
     failures.extend(_check_folders_direct_parent_index(tmp))
     failures.extend(_style_lex_cases())
     failures.extend(_style_collect_cases(tmp))
+    failures.extend(_parallel_failure_cases(tmp))
 
 
 def _new_slot_gate_cases(tmp):
@@ -2551,4 +2552,216 @@ def _ng_platform(tmp, node, failures, write) -> None:
               "「`url:'m?xwl=…'` 引用的 m?xwl（1 个；**不区分调用方**）」（⛔ 不加任何开关）")
 
 _REG_SRC_LINE_UNFOUND = "控件注册表: 未找到（normalName 白名单 = 注册表 ∪ 内置兜底）"
+
+
+def _parallel_failure_cases(tmp) -> list:
+    """并行派发不得吞掉 worker 块内失败：顶层 failures、退出码与门禁优先级。"""
+    fail: list[str] = []
+    root = os.path.join(tmp, "parallel_failure_cases")
+    os.makedirs(root, exist_ok=True)
+    worker = os.path.join(root, "fake_worker.py")
+    with open(worker, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(
+            "import json, os, sys, time\n"
+            "def _arg(flag):\n"
+            "    argv = sys.argv\n"
+            "    if flag in argv:\n"
+            "        i = argv.index(flag)\n"
+            "        if i + 1 < len(argv):\n"
+            "            return argv[i + 1]\n"
+            "    return None\n"
+            "name = _arg('--only')\n"
+            "result = _arg('--result')\n"
+            "with open(os.environ['XWL_FAKE_WORKER_SPEC'], encoding='utf-8') as fh:\n"
+            "    spec = json.load(fh)\n"
+            "cfg = spec.get(name, {'failures': [], 'exit': 0})\n"
+            "if cfg.get('sleep'):\n"
+            "    time.sleep(cfg['sleep'])\n"
+            "if cfg.get('raw') is not None:\n"
+            "    with open(result, 'w', encoding='utf-8') as fh:\n"
+            "        fh.write(cfg['raw'])\n"
+            "    sys.exit(cfg.get('exit', 0))\n"
+            "fails = list(cfg.get('failures') or [])\n"
+            "payload = {\n"
+            "    'block_id': name,\n"
+            "    'state': '失败' if fails else '通过',\n"
+            "    'reason': ('断言失败 %d 条' % len(fails)) if fails else 'ok',\n"
+            "    'subchecks': [],\n"
+            "    'node': '',\n"
+            "    'failures': fails,\n"
+            "}\n"
+            "with open(result, 'w', encoding='utf-8') as fh:\n"
+            "    json.dump(payload, fh, ensure_ascii=False)\n"
+            "sys.exit(cfg.get('exit', 0))\n"
+        )
+
+    def _write_spec(tag, spec):
+        path = os.path.join(root, "spec_%s.json" % tag)
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(spec, fh, ensure_ascii=False)
+        return path
+
+    @contextlib.contextmanager
+    def _temp_env(values):
+        saved = {key: (key in os.environ, os.environ.get(key)) for key in values}
+        try:
+            for key, val in values.items():
+                os.environ[key] = val
+            yield
+        finally:
+            for key, (had, old) in saved.items():
+                if had:
+                    os.environ[key] = old if old is not None else ""
+                else:
+                    os.environ.pop(key, None)
+
+    def _run_main(tag, names, spec, argv, timeout_override=None):
+        spec_path = _write_spec(tag, spec)
+        fake_blocks = [(n, None) for n in names]
+        env = {"XWL_SELFTEST_ENTRY": worker, "XWL_FAKE_WORKER_SPEC": spec_path}
+        patches = [
+            _temp_env(env),
+            _umock.patch.object(_st, "_blocks", lambda: list(fake_blocks)),
+            _umock.patch.object(_st, "_BLOCKS_BASELINE", list(names)),
+            _umock.patch.object(_st, "ALLOW_NOGIT", _st.ALLOW_NOGIT),
+            _umock.patch.object(_st, "REQUIRE_ALL", _st.REQUIRE_ALL),
+            _umock.patch.object(_st, "REQUIRE_PROFILE", _st.REQUIRE_PROFILE),
+        ]
+        if timeout_override is not None:
+            patches.append(_umock.patch.object(_st, "_JOB_TIMEOUT", timeout_override))
+        buf = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            with contextlib.redirect_stdout(buf):
+                rc = _st.main(list(argv))
+        return rc, buf.getvalue()
+
+    def _check(label, problems):
+        if problems:
+            fail.extend("%s: %s" % (label, item) for item in problems)
+        else:
+            print("[ok]  " + label)
+
+    names = ["__p_alpha__", "__p_beta__", "__p_gamma__"]
+    spec = {
+        "__p_alpha__": {"failures": [], "exit": 0},
+        "__p_beta__": {"failures": ["块内失败甲"], "exit": 0},
+        "__p_gamma__": {"failures": ["块内失败乙", "块内失败丙"], "exit": 0},
+    }
+    spec_path = _write_spec("dispatch", spec)
+    rdir = os.path.join(root, "dispatch_results")
+    os.makedirs(rdir, exist_ok=True)
+    probs = []
+    with _temp_env({"XWL_SELFTEST_ENTRY": worker,
+                    "XWL_FAKE_WORKER_SPEC": spec_path}):
+        top_failures, records = _st._run_parallel_dispatch(
+            rdir, [(n, None) for n in names], "", len(names))
+    want = ["块内失败甲", "块内失败乙", "块内失败丙"]
+    if top_failures != want:
+        probs.append("顶层 failures 应 %r，实得 %r" % (want, top_failures))
+    got_recs = [r.get("failures") for r in records]
+    want_recs = [[], ["块内失败甲"], ["块内失败乙", "块内失败丙"]]
+    if got_recs != want_recs:
+        probs.append("记录 failures 应原样保留 %r，实得 %r" % (want_recs, got_recs))
+    if [r.get("block_id") for r in records] != names:
+        probs.append("记录块序应 %r，实得 %r"
+                     % (names, [r.get("block_id") for r in records]))
+    _check("并行派发顶层 failures 按块序收齐且记录原样保留", probs)
+
+    names_mix = ["__p_one__", "__p_two__"]
+    spec_mix = {
+        "__p_one__": {"failures": [], "exit": 0},
+        "__p_two__": {"failures": ["并存断言失败"], "exit": 3},
+    }
+    spec_mix_path = _write_spec("dispatch_mix", spec_mix)
+    rdir_mix = os.path.join(root, "dispatch_mix_results")
+    os.makedirs(rdir_mix, exist_ok=True)
+    probs = []
+    with _temp_env({"XWL_SELFTEST_ENTRY": worker,
+                    "XWL_FAKE_WORKER_SPEC": spec_mix_path}):
+        mix_failures, mix_records = _st._run_parallel_dispatch(
+            rdir_mix, [(n, None) for n in names_mix], "", 2)
+    if "并存断言失败" not in mix_failures:
+        probs.append("顶层 failures 缺块内断言失败：%r" % (mix_failures,))
+    if not any("子进程异常退出" in x for x in mix_failures):
+        probs.append("顶层 failures 缺协议错条目：%r" % (mix_failures,))
+    if [r.get("failures") for r in mix_records] != [[], ["并存断言失败"]]:
+        probs.append("记录 failures 被破坏：%r"
+                     % ([r.get("failures") for r in mix_records],))
+    _check("块内断言失败与协议错并存时两类均入顶层且记录原样", probs)
+
+    names2 = ["__p_pass__", "__p_fail__"]
+    spec_fail = {"__p_pass__": {"failures": [], "exit": 0},
+                 "__p_fail__": {"failures": ["并行失败探针"], "exit": 0}}
+    spec_ok = {"__p_pass__": {"failures": [], "exit": 0},
+               "__p_fail__": {"failures": [], "exit": 0}}
+    for tag, argv in (("default", []), ("jobs2", ["--jobs", "2"])):
+        probs = []
+        rc, out = _run_main("nonreq_fail_" + tag, names2, spec_fail, argv)
+        if rc != 1:
+            probs.append("失败档 rc 应 1，实得 %s" % rc)
+        if "[FAIL] 并行失败探针" not in out:
+            probs.append("失败档未打印 [FAIL] 并行失败探针：%r" % out)
+        if "=== selftest ALL OK" in out:
+            probs.append("失败档仍打印裸 === selftest ALL OK：%r" % out)
+        _check("非 --require-all %s 失败统一 rc=1 且不假绿" % tag, probs)
+        probs = []
+        rc, out = _run_main("nonreq_ok_" + tag, names2, spec_ok, argv)
+        if rc != 0:
+            probs.append("全通过档 rc 应 0，实得 %s" % rc)
+        if "=== selftest ALL OK" not in out:
+            probs.append("全通过档未打印 === selftest ALL OK：%r" % out)
+        _check("非 --require-all %s 全通过 rc=0" % tag, probs)
+
+    req_argv = ["--require-all", "--profile", "package", "--jobs", "2"]
+    probs = []
+    rc, out = _run_main("req_ok", names2, spec_ok, req_argv)
+    if rc != 0:
+        probs.append("全通过 rc 应 0，实得 %s" % rc)
+    if "[require-all] 必需范围已完整执行" not in out:
+        probs.append("全通过缺门禁完成行：%r" % out)
+    _check("--require-all 全通过 rc=0", probs)
+
+    spec_proto = {"__p_pass__": {"failures": [], "exit": 0},
+                  "__p_fail__": {"failures": [], "exit": 3}}
+    probs = []
+    rc, out = _run_main("req_proto", names2, spec_proto, req_argv)
+    if rc != 2:
+        probs.append("纯协议错 rc 应 2，实得 %s" % rc)
+    if "[FAIL] 块 __p_fail__ 的子进程异常退出（rc=3）" not in out:
+        probs.append("纯协议错未点名协议失败：%r" % out)
+    _check("--require-all 纯协议错 rc=2", probs)
+
+    _timeout = 2
+    spec_timeout = {"__p_pass__": {"failures": [], "exit": 0},
+                    "__p_fail__": {"failures": [], "exit": 0, "sleep": 15}}
+    probs = []
+    rc, out = _run_main("req_timeout", names2, spec_timeout, req_argv,
+                        timeout_override=_timeout)
+    if rc != 2:
+        probs.append("纯超时 rc 应 2，实得 %s" % rc)
+    _want_timeout = "[FAIL] 块 __p_fail__ 的子进程超过 %d 秒未退出" % _timeout
+    if _want_timeout not in out:
+        probs.append("纯超时未点名超时块：%r" % out)
+    _check("--require-all 纯超时 rc=2", probs)
+
+    names3 = ["__p_a__", "__p_b__", "__p_c__"]
+    spec_mixed = {
+        "__p_a__": {"failures": [], "exit": 0},
+        "__p_b__": {"failures": ["并存断言失败乙"], "exit": 0},
+        "__p_c__": {"failures": ["并存断言失败丙"], "exit": 3},
+    }
+    probs = []
+    rc, out = _run_main("req_mixed", names3, spec_mixed, req_argv)
+    if rc != 1:
+        probs.append("断言失败与协议错并存 rc 应 1，实得 %s" % rc)
+    if ("[require-all] 失败块：" not in out
+            or "__p_b__" not in out or "__p_c__" not in out):
+        probs.append("并存未点名失败块：%r" % out)
+    if "[FAIL] 块 __p_c__ 的子进程异常退出（rc=3）" not in out:
+        probs.append("并存未点名协议错：%r" % out)
+    _check("--require-all 断言失败与协议错并存 rc=1 且两类均点名", probs)
+
+    return fail
 

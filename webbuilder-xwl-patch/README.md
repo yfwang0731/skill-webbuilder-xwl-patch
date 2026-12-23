@@ -47,7 +47,7 @@ python "$SKILL_ROOT/scripts/xwl.py" patch page.xwl --ops "$SKILL_ROOT/examples/o
 该文件把按钮创建在 `grid.demoGrid → toolbar.tbar → button.queryBtn`，事件引用同一文件内的
 `app.demoGrid`，不依赖未创建的 SQL 节点。ops 文件内容就是可直接执行的完整样例。
 
-`path` 段以 `@` 开头时按控件 `configs.itemId` 寻址（`["@dataprovider","configs","sql"]`），**不用关心嵌套层级**。保留槽位用准确路径、父级范围或 `@名字#N` 消歧并保留原名。普通非槽位重名才进入限定范围、`#N`、准确路径或改名处置。`xwl.py paths <file>` 会列出可改字段的两种写法（`op` 支持 `set` / `insertKey` / `insert` / `append` / `delete`）。
+`path` 段以 `@` 开头时按控件 `configs.itemId` 寻址（`["@dataprovider","configs","sql"]`），**不用关心嵌套层级**。保留槽位用准确路径、父级范围或 `@名字#N` 消歧并保留原名。普通非槽位重名才进入限定范围、`#N`、准确路径或改名处置。`xwl.py paths <file>` 会列出可改字段的两种写法（`op` 支持 `set` / `insertKey` / `insert` / `append` / `delete` / `strReplace`）；已存在字符串字段的局部改写优先 `strReplace`，跨字段或非 JSON 文本层修复才用 `edit`。
 
 ### 为什么这条路可靠
 
@@ -99,10 +99,10 @@ python "$SKILL_ROOT/scripts/xwl.py" diffguard page.xwl                          
 | `check <file...>` | 十项校验：格式五项 + 事件 JS `node --check` + **注册键重名分级** + **`configs` 值类型** + 加载链完整性（只提示）＋ **错槽位（⑪，默认只警告）**；任一 FAIL 返回非 0；**给了 `--controls` 时另校 `configs` 键与内联 `[js]`** |
 | `diffguard <path...>` | **相对 git 基线检测「多行内容被压平」**（`check` 查不出的那类静默损坏）；默认只告警，`--strict` 才阻塞 |
 | `itemids <file>` | **注册键重名报告（只读）**：分级 + 候选清单；改名建议适用于非保留重名组，保留槽位用准确路径或 `@名字#N`；`--suggest` 出 ops 草稿 |
-| `paths <file>` | 列出 `sql` / `totalSql` / `serverScript` / `url` 四类字段的位置（含 `@itemId` 写法） |
+| `paths <file> [--json]` | 列出 `sql` / `totalSql` / `serverScript` / `url` 四类字段的位置（含 `@itemId` 写法）；`--json` 出机器可读清单 |
 | `params <page.xwl>` | 核对「参数控件 → store → SQL」传参链路（标出 `out` / `params` 两条通路） |
 | `sqlrefs <file>` | 校验 SQL 片段里 `{#名字#}` 与 `serverScript` 是否自洽 |
-| `schema [<type>] --controls <…/controls.json>` | 查控件注册表：`--tree` 面板分组树、`--list` 控件 id、`--skeleton` 设计器同款骨架、`--json` 机器可读（`--list --json` 出数组）、`--observed` 语料**实测**用过的 `configs` 键＋频次 |
+| `schema [<type>] [--controls <…/controls.json>]` | 查控件注册表：`--controls` 可省略（从 cwd 向上/向下有限探测唯一一份，多份冲突拒绝猜测）；`--tree` 面板分组树、`--list` 控件 id、`--skeleton` 设计器同款骨架、`--json` 机器可读（`--list --json` 出数组）、`--observed` 语料**实测**用过的 `configs` 键＋频次 |
 | `expand <file>` | 单行 → 设计器同款多行（含语义等价比对） |
 | `edit <file> --old-file O --new-file N` | 文本级安全替换（**例外**手段） |
 | `dump` / `sql` / `events` | 解析后美化输出 / 抽 SQL / 导出事件 JS |
