@@ -1,14 +1,14 @@
 # examples —— 可直接跑的最小示例
 
-这个目录里的每条命令**都真实跑过**，输出与下面写的一致。用它建立手感最快。
+这个目录里的每条命令**都真实跑过**，下文附运行形状与核对要点。用它建立手感最快。
 
 > **本目录不含预置的 `.xwl`** —— 示例页面由 `xwl.py new` **现场生成**（第一节）。这样示例与
-> 你手上的工程完全同源，也不会过期；`ops-add-button.json` 是纯数据，直接给就好。
+> 你手上的工程同源；`ops-add-button.json` 是纯数据，直接给就好。
 >
 > **复现方式**：下文每个可跑的命令块都先**设两个环境变量再引用**——
 > `SKILL_ROOT` 指**本 skill 的安装目录**（`examples/` 的上一层），`TMP_DIR` 指**你自己的临时目录**（放**仓外**）。
 > 命令统一写成 `python "$SKILL_ROOT/scripts/xwl.py" … "$TMP_DIR/demo-page.xwl"`（两侧加引号，
-> 空格／中文路径也不会挂），**不必**先 `cd` 过去。
+> 可处理含空格或中文的路径），**不必**先 `cd` 过去。
 > 生成目标请放**仓外** —— `.xwl` 是业务格式、会被平台拒收，也不该混进分发面扫描；示例页面**本就不进仓库**，跑完随手删掉即可。
 >
 > 下面给 **bash** 与 **PowerShell** 两版；按你用的 shell 照抄对应那一块即可（首个代码块是"设变量"，设完后续块接着用）。
@@ -33,17 +33,16 @@ $env:TMP_DIR = "$HOME\tmp-xwl-demo"; New-Item -ItemType Directory -Force -Path $
 python "$env:SKILL_ROOT/scripts/xwl.py" new "$env:TMP_DIR/demo-page.xwl" --kind page --title "示例页面"
 ```
 
-产出 238 B、单个空 `module` 节点，顶层 7 把钥匙的**键序与设计器一致**（不用手写顶层键）。
+产出单个空 `module` 节点，顶层 7 把钥匙的**键序与设计器一致**（不用手写顶层键）。
 SQL 载体的写法见第三节。
 
 > 为什么不让示例躺在仓库里：`.xwl` 是**业务格式**，不同平台/工具链对它的处理不一致
-> （例如 SkillHub 的文件类型白名单就不收 `.xwl`）。现场生成能保证"你跑出来的"和"文档写的"
-> 永远是同一个东西。
+> （例如 SkillHub 的文件类型白名单就不收 `.xwl`）。现场生成可使实际输出与文档步骤使用同一套实现和模板。
 
 ## 二、不适用（先看这条，省得白试）
 
 - 其他低代码平台的页面定义、`.vue`、普通 `.json`
-- 后端 Java、模块打包、`target/` 部署副本同步、数据库菜单注册（`WB_MENU`）
+- 模块打包、`target/` 部署副本同步、数据库菜单注册（`WB_MENU`）
 
 ## 三、改一个已有文件：给页面加一个带多行 JS 的按钮
 
@@ -78,10 +77,8 @@ PowerShell（承接第一节已设的 `$env:SKILL_ROOT` / `$env:TMP_DIR`）：
 
 ```powershell
 python "$env:SKILL_ROOT/scripts/xwl.py" check "$env:TMP_DIR/demo-page.xwl"
-python "$env:SKILL_ROOT/scripts/xwl.py" patch "$env:TMP_DIR/demo-page.xwl" `
-    --ops "$env:SKILL_ROOT/examples/ops-add-button.json" --dry-run
-python "$env:SKILL_ROOT/scripts/xwl.py" patch "$env:TMP_DIR/demo-page.xwl" `
-    --ops "$env:SKILL_ROOT/examples/ops-add-button.json" --backup
+python "$env:SKILL_ROOT/scripts/xwl.py" patch "$env:TMP_DIR/demo-page.xwl" --ops "$env:SKILL_ROOT/examples/ops-add-button.json" --dry-run
+python "$env:SKILL_ROOT/scripts/xwl.py" patch "$env:TMP_DIR/demo-page.xwl" --ops "$env:SKILL_ROOT/examples/ops-add-button.json" --backup
 python "$env:SKILL_ROOT/scripts/xwl.py" check "$env:TMP_DIR/demo-page.xwl"
 python "$env:SKILL_ROOT/scripts/xwl.py" diffguard "$env:TMP_DIR/demo-page.xwl"
 ```
@@ -164,7 +161,7 @@ python "$env:SKILL_ROOT/scripts/xwl.py" diffguard page.xwl
 python "$env:SKILL_ROOT/scripts/xwl.py" diffguard page.xwl --strict
 ```
 
-实测输出（5 处续行、6 行 JS 被合并成 1 行）：
+示意输出（具体行数、字符数与续行计数随文件内容与环境变化，以下用占位符表示输出形状）：
 
 ```text
 $ python "$SKILL_ROOT/scripts/xwl.py" check page.xwl
@@ -172,15 +169,15 @@ $ python "$SKILL_ROOT/scripts/xwl.py" check page.xwl
   === 结果: ALL OK            ← 注意：格式校验完全放行
 
 $ python "$SKILL_ROOT/scripts/xwl.py" diffguard page.xwl
-  [warn] 疑似把多行内容压平（精确命中）—— 续行符 5 → 0（-5）| 最长行 66 → 139 字符 | 行数 29 → 24
-         基线第 15–20 行（6 行）被合并成工作区第 15 行：'   "events": {"click": "var rec = app.demoGrid...'
+  [warn] 疑似把多行内容压平（精确命中）—— 续行符 <N> → 0（-<N>）| 最长行 <A> → <B> 字符 | 行数 <前> → <后>
+         基线第 <起>–<止> 行（<K> 行）被合并成工作区第 <行> 行：'...'
   === 结果: ALL OK（疑似压平 1 / 无迹象 0 / 跳过 0）   ← 默认只告警
 
 $ python "$SKILL_ROOT/scripts/xwl.py" diffguard page.xwl --strict
   → rc=1
 ```
 
-> 上面的行数/字符数只是这一次实验的样例（会随内容变），要的只是形状：**diffguard 报「疑似压平」并给出被合并的基线行号**。
+> 上方为示意形状：**diffguard 报「疑似压平」并给出被合并的基线行号**；实际计数以本机运行结果为准。
 
 这是 `diffguard` 存在的全部理由：**`check` 查不出压平**（压平后文件仍自洽），
 而 `diffguard` 能精确指出「基线的哪几行被并成了现在的哪一行」。
@@ -246,4 +243,36 @@ python "$env:SKILL_ROOT/scripts/xwl.py" check "$env:TMP_DIR/demo-page.xwl"
    - **`append` 时就把该键带上**（**推荐**，见 `ops-set-store-url.json`）；
    - 给该 op 加 `"create": true`；
    - 命令行加 `--allow-new-key`。
+
+## 八、拒写与修复最小示例
+
+当 `patch --ops` 试图用 `set` 写入不存在的键（未带 `"create": true`）或输入 JSON 含重复键时，工具会在写盘和备份前拒绝（`rc=2`），目标文件字节保持不变。
+
+bash（承接第一节已设的 `SKILL_ROOT` / `TMP_DIR`）：
+
+```bash
+python "$SKILL_ROOT/scripts/xwl.py" new "$TMP_DIR/repair-demo.xwl" --kind page --force
+
+# 1) 造一份未授权新建键的 ops，预期 rc=2 且目标不变
+printf '%s\n' '[{"op":"set","path":["children",0,"configs","demoFlag"],"value":"1"}]' > "$TMP_DIR/bad-ops.json"
+python "$SKILL_ROOT/scripts/xwl.py" patch "$TMP_DIR/repair-demo.xwl" --ops "$TMP_DIR/bad-ops.json" --dry-run
+
+# 2) 补上 "create": true 后预演、备份落盘并复查，预期均 rc=0
+printf '%s\n' '[{"op":"set","path":["children",0,"configs","demoFlag"],"value":"1","create":true}]' > "$TMP_DIR/good-ops.json"
+python "$SKILL_ROOT/scripts/xwl.py" patch "$TMP_DIR/repair-demo.xwl" --ops "$TMP_DIR/good-ops.json" --dry-run
+python "$SKILL_ROOT/scripts/xwl.py" patch "$TMP_DIR/repair-demo.xwl" --ops "$TMP_DIR/good-ops.json" --backup
+python "$SKILL_ROOT/scripts/xwl.py" check "$TMP_DIR/repair-demo.xwl"
+```
+
+PowerShell（承接第一节已设的 `$env:SKILL_ROOT` / `$env:TMP_DIR`）：
+
+```powershell
+python "$env:SKILL_ROOT/scripts/xwl.py" new "$env:TMP_DIR/repair-demo.xwl" --kind page --force
+Set-Content -Path "$env:TMP_DIR/bad-ops.json" -Encoding UTF8 -Value '[{"op":"set","path":["children",0,"configs","demoFlag"],"value":"1"}]'
+python "$env:SKILL_ROOT/scripts/xwl.py" patch "$env:TMP_DIR/repair-demo.xwl" --ops "$env:TMP_DIR/bad-ops.json" --dry-run
+Set-Content -Path "$env:TMP_DIR/good-ops.json" -Encoding UTF8 -Value '[{"op":"set","path":["children",0,"configs","demoFlag"],"value":"1","create":true}]'
+python "$env:SKILL_ROOT/scripts/xwl.py" patch "$env:TMP_DIR/repair-demo.xwl" --ops "$env:TMP_DIR/good-ops.json" --dry-run
+python "$env:SKILL_ROOT/scripts/xwl.py" patch "$env:TMP_DIR/repair-demo.xwl" --ops "$env:TMP_DIR/good-ops.json" --backup
+python "$env:SKILL_ROOT/scripts/xwl.py" check "$env:TMP_DIR/repair-demo.xwl"
+```
 

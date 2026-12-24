@@ -38,7 +38,7 @@ jobs:
       # 本工具输出全是中文，所以这个 job 同时也在守"非 UTF-8 控制台下不崩"。
       # **不要**在这里设 PYTHONUTF8/PYTHONIOENCODING —— 那会把这个问题盖住，CI 就白跑了。
       - name: Run selftest
-        run: python scripts/selftest.py --require-all --profile package
+        run: python scripts/selftest.py --require-all
 
       - name: Smoke test CLI
         run: |
@@ -56,7 +56,7 @@ jobs:
         run: python scripts/privacy_scan.py
 
   # 非 git 布局（模拟平台把 skill 打成 zip、解包后没有 .git）：
-  #   带 `--require-all --profile package` 时 docs 的 Git 守卫族记为未完成，rc 恰为 2。
+  #   带 `--require-all` 时 docs 的 Git 守卫族记为未完成，rc 恰为 2。
   #   不带门禁的 `--allow-nogit` 仍是普通档降级：rc=0 并打印未执行清单。
   no-git-layout:
     name: no-git layout（无 .git）
@@ -84,7 +84,7 @@ jobs:
       - name: Require-all must be incomplete（无 .git：rc 恰为 2 ＋ 未完成块 docs ＋ 无 traceback）
         run: |
           set +e
-          python scripts/selftest.py --require-all --profile package > "$RUNNER_TEMP/nogit_default.txt" 2>&1
+          python scripts/selftest.py --require-all > "$RUNNER_TEMP/nogit_default.txt" 2>&1
           rc=$?
           set -e
           [ "$rc" -eq 2 ] || {
@@ -107,7 +107,7 @@ jobs:
             tail -40 "$RUNNER_TEMP/nogit_default.txt"
             exit 1
           }
-          echo "OK：无 .git 且 --require-all --profile package —— rc=2、未完成块 docs、无 traceback"
+          echo "OK：无 .git 且 --require-all —— rc=2、未完成块 docs、无 traceback"
 
       # 断言**两个面**：① 降级路径本身必须 rc=0；② 必须**打印**那句降级清单。
       #   ⚠️ 断的是**那一句**「本次 … 未执行：无 git」：只 grep "未执行" 会被其它同类字样蒙过

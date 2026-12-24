@@ -1,0 +1,4 @@
+{
+  "filename": "orderQuery.xwl",
+  "raw": "{\n \"hidden\": false,\n \"children\": [{\n  \"configs\": {\n   \"itemId\": \"module\",\n   \"serverScript\": \"var sql = '';\\\nrequest.setAttribute('sql', sql);\"\n  },\n  \"expanded\": true,\n  \"children\": [{\n   \"configs\": {\n    \"itemId\": \"dataprovider\",\n    \"sql\": \"select * from WB_MISC\\\nwhere 1=1\\\n{#sql#}\"\n   },\n   \"expanded\": false,\n   \"children\": [],\n   \"type\": \"dataprovider\"\n  }],\n  \"type\": \"module\"\n }],\n \"roles\": {\"default\": 1},\n \"title\": \"订单查询\",\n \"iconCls\": \"\",\n \"inframe\": false,\n \"pageLink\": \"\"\n}"
+}

@@ -111,7 +111,7 @@
       而不是改 `itemId` —— 补 `normalName` 是**新建键**，那条 `set` 要带 `"create": true`
 - [ ] 改了 `itemId` 的话：**事件 JS 里对它的引用已同步改**，且 `itemids` 复查过
 - [ ] `xwl.py check` 的 ⑦ 没有 `[FAIL]`（**未被引用的重名出 `benign`**、知道了就行 —— 老代码可留，新代码别再加）
-- [ ] 固定槽位没有同父级重复供给；`check --strict` 的 ⑪ 没有错名、重复供给或同 Grid 重复列
+- [ ] 固定槽位没有同父级重复供给；`check --slot-check error` 的 ⑪ 没有错名、重复供给或同 Grid 重复列
 
 ## 七、新建文件时（额外必查）
 

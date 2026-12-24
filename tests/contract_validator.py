@@ -16,11 +16,13 @@
 每项输出形如：  <判据ID>  PASS|FAIL  <明细>
 """
 import argparse
+import contextlib
 import io
 import json
 import os
 import re
 import sys
+import threading
 
 JUDGE_IDS = [
     "contract.unregistered_file",
@@ -66,12 +68,66 @@ JUDGE_SCOPE = {
 }
 
 
+_ROOT_CTX = threading.local()
+
+
+def _norm_path(path):
+    return os.path.normcase(os.path.realpath(os.path.abspath(str(path))))
+
+
+def _resolve_roots(root, skill_root=None):
+    """解析真实的 (skill_repo_root, workspace_root)。
+
+    - 显式传入 skill_root 时，绝不回退到 root/skill（防止独立检出误读同级副本）；
+      仅当 root/skill 与 skill_root 实为同一路径时才视作标准工作区，否则 workspace_root=None。
+    - 未显式传入时，若 root 自身含 contracts/registry.json 或 webbuilder-xwl-patch/，
+      按独立源码仓处理；否则若 root/skill 存在则按标准工作区处理。
+    """
+    rr = os.path.abspath(root)
+    if skill_root is not None:
+        sr = os.path.abspath(skill_root)
+        same_ws = _norm_path(os.path.join(rr, "skill")) == _norm_path(sr)
+        return sr, (rr if same_ws else None)
+    if os.path.isfile(os.path.join(rr, "contracts", "registry.json")) or os.path.isdir(
+        os.path.join(rr, "webbuilder-xwl-patch")
+    ):
+        ws = rr if any(os.path.isdir(os.path.join(rr, d)) for d in ("ledger", "tools", "gate")) else None
+        return rr, ws
+    return os.path.join(rr, "skill"), rr
+
+
+@contextlib.contextmanager
+def _use_roots(root, skill_root=None):
+    stack = getattr(_ROOT_CTX, "stack", None)
+    if stack is None:
+        stack = []
+        _ROOT_CTX.stack = stack
+    key = _norm_path(root)
+    sr, ws = _resolve_roots(root, skill_root=skill_root)
+    stack.append((key, sr, ws))
+    try:
+        yield sr, ws
+    finally:
+        stack.pop()
+
+
+def _current_roots(root):
+    key = _norm_path(root)
+    stack = getattr(_ROOT_CTX, "stack", None)
+    if stack:
+        for item_key, sr, ws in reversed(stack):
+            if item_key == key:
+                return sr, ws
+    return _resolve_roots(root)
+
+
 def _domain_present(root, domain):
-    """该数据域在本树是否存在。skill=root/skill 存在；workspace=root 下 ledger|tools|gate 任一存在。"""
+    """该数据域在本树是否存在。"""
+    sr, ws = _current_roots(root)
     if domain == "skill":
-        return os.path.isdir(_p(root, "skill"))
+        return os.path.isdir(sr)
     if domain == "workspace":
-        return any(os.path.isdir(_p(root, d)) for d in ("ledger", "tools", "gate"))
+        return ws is not None and any(os.path.isdir(os.path.join(ws, d)) for d in ("ledger", "tools", "gate"))
     return False
 
 
@@ -85,7 +141,18 @@ def _judge_applies(root, jid):
 # ---------- 基础 IO ----------
 
 def _p(root, *a):
-    return os.path.join(root, *a)
+    rel = "/".join(str(x).replace("\\", "/").strip("/") for x in a if str(x) != "")
+    sr, ws = _current_roots(root)
+    if not rel:
+        return ws if ws is not None else sr
+    if rel == "skill":
+        return sr
+    if rel.startswith("skill/"):
+        return os.path.join(sr, rel[6:].replace("/", os.sep))
+    if ws is None and any(rel == d or rel.startswith(d + "/") for d in ("ledger", "gate", "tools")):
+        return os.path.join(sr, "__no_workspace_domain__", rel.replace("/", os.sep))
+    base = ws if ws is not None else os.path.abspath(root)
+    return os.path.join(base, rel.replace("/", os.sep))
 
 def _load(root, rel):
     with io.open(_p(root, rel), "r", encoding="utf-8-sig") as f:
@@ -124,9 +191,17 @@ def _registry_file_patterns(reg):
 
 def _expand_formal_files(root, include_jsonl=False):
     """正式目录下全部 JSON（含可选 .jsonl）相对路径（registry 闭集比对用）。"""
+    sr, ws = _current_roots(root)
     out = []
     for d in FORMAL_DIRS:
-        base = _p(root, d)
+        if d.startswith("skill/"):
+            base = os.path.join(sr, d[6:].replace("/", os.sep))
+            rel_base, prefix = sr, "skill/"
+        else:
+            if ws is None:
+                continue
+            base = os.path.join(ws, d.replace("/", os.sep))
+            rel_base, prefix = ws, ""
         if not os.path.isdir(base):
             continue
         for r, dirs, names in os.walk(base):
@@ -134,7 +209,7 @@ def _expand_formal_files(root, include_jsonl=False):
             for n in names:
                 hit = n.endswith(".json") or (include_jsonl and n.endswith(".jsonl"))
                 if hit:
-                    rel = os.path.relpath(os.path.join(r, n), root).replace("\\", "/")
+                    rel = prefix + os.path.relpath(os.path.join(r, n), rel_base).replace("\\", "/")
                     out.append(rel)
     return sorted(out)
 
@@ -435,8 +510,56 @@ def check_metadata_version_sync(root, reg):
     return v
 
 def _subcommands_from_xwl(root):
-    s = _read_text(root, "skill/webbuilder-xwl-patch/scripts/xwl.py")
-    return sorted(set(re.findall(r"add_parser\(\s*['\"]([A-Za-z0-9_\-]+)", s)))
+    """从真实 argparse 解析器读取子命令列表（优先 wb_xwl.cli，兼容拆分前 xwl.py）。
+
+    解析器缺失或子命令集合为空时显式抛错，杜绝正则失配造成空循环假绿。
+    """
+    import importlib
+    import importlib.util
+    scripts_dir = _p(root, "skill", "webbuilder-xwl-patch", "scripts")
+    xwl_path = os.path.join(scripts_dir, "xwl.py")
+    wb_cli_path = os.path.join(scripts_dir, "wb_xwl", "cli.py")
+    parser = None
+    if os.path.isfile(wb_cli_path):
+        added = False
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+            added = True
+        try:
+            loaded = sys.modules.get("wb_xwl")
+            if loaded is not None:
+                lf = os.path.normcase(os.path.realpath(getattr(loaded, "__file__", "") or ""))
+                rd = os.path.normcase(os.path.realpath(scripts_dir))
+                try:
+                    same = os.path.commonpath([lf, rd]) == rd
+                except ValueError:
+                    same = False
+                if not same:
+                    for k in list(sys.modules):
+                        if k == "wb_xwl" or k.startswith("wb_xwl."):
+                            del sys.modules[k]
+            cli_mod = importlib.import_module("wb_xwl.cli")
+            parser = cli_mod.build_parser()
+        finally:
+            if added and scripts_dir in sys.path:
+                sys.path.remove(scripts_dir)
+    elif os.path.isfile(xwl_path):
+        spec = importlib.util.spec_from_file_location("_cv_xwl_probe", xwl_path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"无法加载 xwl.py：{xwl_path}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        parser = mod.build_parser()
+    else:
+        raise FileNotFoundError(f"找不到 xwl.py 或 wb_xwl/cli.py：{scripts_dir}")
+    subs = []
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            subs.extend(action.choices.keys())
+    subs = sorted(set(subs))
+    if not subs:
+        raise ValueError("build_parser() 未注册任何子命令（空集合判红）")
+    return subs
 
 def check_test_prompts_coverage(root, reg):
     v = []
@@ -447,6 +570,41 @@ def check_test_prompts_coverage(root, reg):
         # 词边界匹配子命令名出现在 prompt/expected 文本
         if not re.search(r"(?<![A-Za-z0-9_\-])%s(?![A-Za-z0-9_\-])" % re.escape(sc), blob):
             v.append("子命令无 prompt 覆盖: %s" % sc)
+    # 内容级语义检查（按命令与局部子句判定，无固定字符距离上限、无整段豁免）：
+    # 起因：2.0.0 移除 check --strict（改 --slot-check error）、--profile、--write-baselines、
+    # folders --register <VALUE>；此前仅按 40 字符窗和整段「已移除」判断导致旧文案与混合句漏检。
+    def _clause_is_negated(clause, flag_pat):
+        # 仅当同一局部子句自身显式声明该旧写法已移除/失效/返回 rc=2 时放行
+        return bool(
+            re.search(r"(?:旧|原)?[^，。；;\n]{0,16}" + flag_pat + r"[^，。；;\n]{0,20}(?:已移除|已失效|已废弃|不再|返回\s*rc\s*=\s*2|返\s*rc\s*=\s*2)", clause)
+            or re.search(r"(?:不要|禁止|不得|没有|无)[^，。；;\n]{0,12}" + flag_pat, clause)
+        )
+
+    for idx, item in enumerate(tp, 1):
+        exp = str(item.get("expected") or "")
+        clauses = [c.strip() for c in re.split(r"[。；;！!？?\n，,（）()]+", exp) if c.strip()]
+        # 判定当前 prompt/expected 的主命令是否针对 check（避免误伤 params/diffguard/sqlrefs 的合法 --strict）
+        is_check_entry = bool(re.search(r"\bxwl\.py\s+check\b", exp)) or bool(
+            re.search(r"\bcheck\b", exp) and not re.search(r"\bxwl\.py\s+(?:params|diffguard|sqlrefs)\b", exp)
+        )
+        for clause in clauses:
+            # 1) check --strict：局部子句含 --strict 且不是明确指向 params/diffguard/sqlrefs 或显式否定
+            if "--strict" in clause:
+                other_cmd = bool(re.search(r"\b(?:params|diffguard|sqlrefs)\b", clause))
+                check_here = bool(re.search(r"\bcheck\b", clause)) or (is_check_entry and not other_cmd)
+                if check_here and not other_cmd and not _clause_is_negated(clause, r"--strict"):
+                    # 若同一子句同时给出替代 --slot-check error 且在否定旧参数，则 _clause_is_negated 已命中；否则判红
+                    v.append("test-prompts[%d] 仍教已废弃写法（check --strict 已移除，应改为 check --slot-check error）：%s" % (idx, clause))
+            # 2) --profile package|development
+            if re.search(r"--profile\s+(?:package|development)\b", clause) and not _clause_is_negated(clause, r"--profile"):
+                v.append("test-prompts[%d] 仍教已废弃写法（--profile 已移除，应改为 --require-all）：%s" % (idx, clause))
+            # 3) --write-baselines
+            if "--write-baselines" in clause and not _clause_is_negated(clause, r"--write-baselines"):
+                v.append("test-prompts[%d] 仍教已废弃写法（--write-baselines 已移除，应改为 tests/write_baselines.py --write）：%s" % (idx, clause))
+            # 4) folders ... --register <VALUE>
+            m_reg = re.search(r"folders\b[^`\n→]*--register\s+([A-Za-z0-9_./\\<>-]+)", clause)
+            if m_reg and not m_reg.group(1).startswith("-") and not _clause_is_negated(clause, r"--register"):
+                v.append("test-prompts[%d] 仍教已废弃写法（folders --register 已收紧为无值开关）：%s" % (idx, clause))
     return v
 
 def check_baseline_deduction(root, reg):
@@ -489,9 +647,29 @@ def check_baseline_deduction(root, reg):
     return v
 
 def _blocks_registry_order(root):
-    """从 selftest.py 的 _blocks() 提取注册序（判据侧只读解析，非执行）。"""
+    """从显式块表 tests/runner/blocks.py 的 BLOCK_IDS 读取注册序（纯 AST 静态解析）。
+
+    兼容拆分前旧结构时回退读取 selftest.py:_blocks()；两者均缺失或为空则返回 None（调用方必须判红）。
+    """
+    import ast as _ast
+    blocks_py = _p(root, "skill", "tests", "runner", "blocks.py")
+    if os.path.isfile(blocks_py):
+        tree = _ast.parse(_read_text(root, "skill/tests/runner/blocks.py"), filename=blocks_py)
+        for node in tree.body:
+            target_name = None
+            val = None
+            if isinstance(node, _ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], _ast.Name):
+                target_name, val = node.targets[0].id, node.value
+            elif isinstance(node, _ast.AnnAssign) and isinstance(node.target, _ast.Name):
+                target_name, val = node.target.id, node.value
+            if target_name == "BLOCK_IDS" and isinstance(val, (_ast.Tuple, _ast.List)):
+                items = [e.value for e in val.elts if isinstance(e, _ast.Constant) and isinstance(e.value, str)]
+                return items if items else None
+        return None
+    st_py = _p(root, "skill", "scripts", "selftest.py")
+    if not os.path.isfile(st_py):
+        return None
     txt = _read_text(root, "skill/scripts/selftest.py")
-    # 定位 def _blocks(...) [-> 注解] :  的函数体
     m = re.search(r"def\s+_blocks\s*\([^)]*\)[^\n:]*:\s*\n", txt)
     if not m:
         return None
@@ -500,20 +678,22 @@ def _blocks_registry_order(root):
     if not rm:
         return None
     body = rm.group(1)
-    # 取每个元组首元素字符串，如 ("basics", _check_basics)
     names = re.findall(r"\(\s*['\"]([A-Za-z0-9_\-]+)['\"]\s*,", body)
     if not names:
         names = re.findall(r"['\"]([A-Za-z0-9_\-]+)['\"]", body)
-    return names
+    return names if names else None
 
 
 def check_baseline_registry_order(root, reg):
     v = []
     bl = _load(root, "skill/tests/baseline.json")
     blocks = bl.get("blocks") or []
+    if not blocks:
+        v.append("baseline.blocks 为空（空集合判红）")
+        return v
     authority = _blocks_registry_order(root)
-    if authority is None:
-        # 无法静态解析时，退化为「blocks 无序且非字典序即视为与注册序可能不符」不成立，记为 note 不判红
+    if authority is None or not authority:
+        v.append("无法从显式块表（tests/runner/blocks.py:BLOCK_IDS 或 _blocks()）解析出非空注册序（不得静默跳过）")
         return v
     if list(blocks) != list(authority):
         v.append("baseline.blocks 与 _blocks() 注册序不等: got=%s authority=%s" % (blocks, authority))
@@ -531,28 +711,41 @@ def check_golden_derived(root, reg):
         v.append("golden.expected_ids 有重复")
     # 派生应检清单（独立重算）：遍历 sample-task/*.xwl 生成静态应检项
     coverage = _derive_coverage_ids(root)
-    if coverage is not None and set(gid) != set(coverage):
+    if not coverage:
+        v.append("golden 派生输入缺失或为空（sample-task-data/*.json 与 sample-task/*.xwl 均不可用，不得静默跳过）")
+        return v
+    if set(gid) != set(coverage):
         v.append("golden.expected_ids 与派生应检清单不同源: missing=%s extra=%s" % (
             sorted(set(coverage) - set(gid)), sorted(set(gid) - set(coverage))))
     return v
 
 def _derive_coverage_ids(root):
-    """从 sample-task 目录派生静态应检项集合（独立于执行器实现）。"""
-    base = _p(root, "skill/tests/task_acceptance_fixtures/sample-task")
-    if not os.path.isdir(base):
+    """从可跟踪夹具 sample-task-data/*.json（或本地 sample-task/*.xwl）派生静态应检项集合。"""
+    data_dir = _p(root, "skill/tests/task_acceptance_fixtures/sample-task-data")
+    names = {}
+    if os.path.isdir(data_dir):
+        for jf in sorted(f for f in os.listdir(data_dir) if f.endswith(".json")):
+            payload = _load(root, "skill/tests/task_acceptance_fixtures/sample-task-data/" + jf)
+            if isinstance(payload, dict) and isinstance(payload.get("filename"), str) and isinstance(payload.get("raw"), str):
+                names[payload["filename"]] = payload["raw"]
+    else:
+        base = _p(root, "skill/tests/task_acceptance_fixtures/sample-task")
+        if os.path.isdir(base):
+            for f in sorted(f for f in os.listdir(base) if f.endswith(".xwl")):
+                names[f] = _read_text(root, "skill/tests/task_acceptance_fixtures/sample-task/" + f)
+    if not names:
         return None
+    xwls = sorted(names.keys())
     ids = []
-    xwls = sorted(f for f in os.listdir(base) if f.endswith(".xwl"))
     # 每文件一个 object:
     for f in xwls:
         ids.append("object:" + f)
     # sql-content: 若文件含 sql 定义（简单启发：含 "sql" 字段或 SQL 关键字）
     for f in xwls:
-        txt = _read_text(root, "skill/tests/task_acceptance_fixtures/sample-task/" + f)
+        txt = names[f]
         if re.search(r'"sql"\s*:', txt) or re.search(r"\bselect\b", txt, re.I):
             ids.append("sql-content:" + f)
     # page-link：文件出现 "pageLink": "other.xwl" 指向其它 xwl
-    names = {f: _read_text(root, "skill/tests/task_acceptance_fixtures/sample-task/" + f) for f in xwls}
     for f, txt in names.items():
         for other in xwls:
             if other == f:
@@ -594,25 +787,26 @@ CHECKS = {
 }
 
 
-def run_all(root, only=None):
-    reg = _load(root, "skill/contracts/registry.json")
-    ids = JUDGE_IDS if not only else [i for i in JUDGE_IDS if i in only]
-    results = []
-    violations = 0
-    for jid in ids:
-        # 域不适用 ⇒ SKIP：不跑判据、不计违规、不误报异常（校验对象不在本树）。
-        if not _judge_applies(root, jid):
-            results.append((jid, [], "SKIP"))
-            continue
-        fn = CHECKS[jid]
-        try:
-            vs = fn(root, reg)
-        except Exception as e:  # noqa
-            vs = ["<判据异常: %s: %s>" % (type(e).__name__, e)]
-        results.append((jid, vs, "PASS" if not vs else "FAIL"))
-        if vs:
-            violations += len(vs)
-    return results, violations
+def run_all(root, only=None, *, skill_root=None):
+    with _use_roots(root, skill_root=skill_root):
+        reg = _load(root, "skill/contracts/registry.json")
+        ids = JUDGE_IDS if not only else [i for i in JUDGE_IDS if i in only]
+        results = []
+        violations = 0
+        for jid in ids:
+            # 域不适用 ⇒ SKIP：不跑判据、不计违规、不误报异常（校验对象不在本树）。
+            if not _judge_applies(root, jid):
+                results.append((jid, [], "SKIP"))
+                continue
+            fn = CHECKS[jid]
+            try:
+                vs = fn(root, reg)
+            except Exception as e:  # noqa
+                vs = ["<判据异常: %s: %s>" % (type(e).__name__, e)]
+            results.append((jid, vs, "PASS" if not vs else "FAIL"))
+            if vs:
+                violations += len(vs)
+        return results, violations
 
 
 def main(argv=None):
@@ -622,12 +816,19 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     root = a.root
+    skill_root = None
     if root is None:
-        # 本文件在 skill/tests/ 下，工作区根为上三级
-        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        dev_repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        parent = os.path.dirname(dev_repo)
+        if os.path.basename(dev_repo) == "skill" and any(
+            os.path.isdir(os.path.join(parent, d)) for d in ("ledger", "tools", "gate")
+        ):
+            root, skill_root = parent, dev_repo
+        else:
+            root, skill_root = dev_repo, dev_repo
     root = os.path.abspath(root)
     only = set(a.only.split(",")) if a.only else None
-    results, nviol = run_all(root, only)
+    results, nviol = run_all(root, only, skill_root=skill_root)
     if a.json:
         print(json.dumps([{"id": j, "status": st, "ok": st != "FAIL", "violations": v}
                           for j, v, st in results], ensure_ascii=False, indent=1))

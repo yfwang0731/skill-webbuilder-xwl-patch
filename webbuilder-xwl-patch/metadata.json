@@ -3,12 +3,12 @@
   "name_en": "webbuilder-xwl-patch",
   "displayName": "webbuilder-xwl-patch",
   "author": "yfwang0731",
-  "version": "1.12.1",
+  "version": "2.0.0",
   "schema_version": "1.0",
   "description": "WebBuilder（wb）平台 .xwl 定义文件的处理与安全编辑：结构级 patch（只给值 / 子树，工具按设计器自己的算法重建整份文件）+ 格式校验 + 相对 git 基线的压平检测。",
   "core_capabilities": [
-    "结构级 patch 编辑（不碰文本层，格式错误在构造上不会发生）",
-    "check 十项校验（8 项判定：BOM / 换行一致 / 续行空白 / 加载器等价解析 / 末行结构 / 事件 JS 语法 / 注册键重名分级 / `configs` 值类型 ＋ 2 项默认只提示：⑧ 加载链完整性 / ⑪ 槽位供给与重复列；⑪ 在 `--strict` 时改为 `[FAIL]` 并进 rc，⑧ 始终只提示、不进 rc）；文件级 BOM、缺失、不可读为 rc=1；`patch/edit/expand` 的 BOM 或读取失败为 rc=2。给了 `--controls` 时另校 `configs` 键合法性（⑨，`[warn]`、不进 rc）与 `configs` 内联 `[js]` 语法（`[FAIL]`、进 rc）；坏注册表总码为 2，①–⑧⑩⑪ 与逐文件结论照常产出，只跳过 ⑨ 与内联 `[js]`",
+    "结构级 patch 编辑（只改值或子树，写盘前做等价比对与可解析校验）",
+    "check 十项校验（8 项判定：BOM / 换行一致 / 续行空白 / 加载器等价解析 / 末行结构 / 事件 JS 语法 / 注册键重名分级 / `configs` 值类型 ＋ 2 项默认只提示：⑧ 加载链完整性 / ⑪ 槽位供给与重复列；⑪ 在 `--slot-check error` 时改为 `[FAIL]` 并进 rc，⑧ 始终只提示、不进 rc）；文件级 BOM、缺失、不可读为 rc=1；`patch/edit/expand` 的 BOM 或读取失败为 rc=2。给了 `--controls` 时另校 `configs` 键合法性（⑨，`[warn]`、不进 rc）与 `configs` 内联 `[js]` 语法（`[FAIL]`、进 rc）；坏注册表总码为 2，①–⑧⑩⑪ 与逐文件结论照常产出，只跳过 ⑨ 与内联 `[js]`",
     "可读性检查 `--style-check`：`patch`/`new` 默认 error 阻断净新增违规，`--style-check warn` 仅提示、`off` 跳过留痕；`edit` 保持默认 warn，`check` 按需扫描",
     "schema 的机器可读与语料实测（`--json` / `--observed`）：`--json` 出机器可读形态（单个对象 / `--list` 出数组）；`--observed [ROOT]` 统计该控件类型在语料里实测用过的 `configs` 键 ＋ 频次，并与注册表给差集；`--controls` 可省略，从当前目录向上与向下有限探测唯一一份，多 webapp 冲突或超预算拒绝猜测",
     "patch 的按键序插入 `insertKey`：把对象键插到指定位置（before/after/index 三选一），补 `set` 只能新建末端的缺口；新建键自授权、以 `[note]` 列出可见",
@@ -90,7 +90,7 @@
       "找不到 node → 事件 JS 语法校验降级为提示，不阻塞",
       "不是 git 仓库 / 文件不在基线里 → diffguard 以 [note] 跳过",
       "非 UTF-8 文本 → 明确报错并说明修法，不猜编码",
-      "注册表取不到 → check 返 rc=2（属调用方配置错；①–⑧⑩⑪ 与逐文件结论照常产出，只跳过 ⑨ 与 configs 内联 [js]）；itemids / params 回退内置兜底并打 [warn]；params --list-fields 对显式坏或缺失 controls 在 stderr 打同一降级说明、stdout 清单与 rc=0 保持"
+      "注册表取不到 → check 返 rc=2（属调用方配置错；①–⑧⑩⑪ 与逐文件结论照常产出，只跳过 ⑨ 与 configs 内联 [js]）；itemids 回退内置兜底并打 [warn]；params（含 --list-fields）对显式坏或缺失 controls 报 [FAIL] 并返回 rc=2（未完成）"
     ]
   },
   "retry": {
@@ -111,10 +111,9 @@
   ],
   "limitations": [
     "仅 WebBuilder（wb）平台的 .xwl；其他低代码平台页面定义、.vue、普通 .json 不适用",
-    "不含后端 Java、模块打包、target/ 部署副本同步、数据库菜单注册（WB_MENU）",
+    "不含模块打包、target/ 部署副本同步、数据库菜单注册（WB_MENU）",
     "操作系统：Windows 与 POSIX（含 macOS）均支持；路径分隔符与换行按各平台惯例处理，跨平台时注意检出 / 存储形态差异",
     "diffguard 需要 git 仓库；精确、最长行、相似度三档仍受阈值、覆盖度和预算限制，不能替代完整人工复核",
-    "配套 Java 后台方法的实现支持不在此范围（按路线图预留位，属 2.0.0）",
     "`check` 的 ⑩「configs 值类型」在当前真实语料上**召回为 0**（实测 configs 的值全为字符串）—— 它的价值是防生成脚本漏 str() / 手改件引入，不是「已有一批坏文件待查」",
     "主 grid 的 autoLoad 提示**无从知道页面是窗口 / 弹窗**（这类页由父页 load，`autoLoad` 在那里可能合法）⇒ 对它们是**误报面**；`store` 不在主 grid 直接子节点时**判不出**，会打「主 grid 未识别（store 不在主 grid 的直接子节点），请人工确认」。两种情形都须结合源页语义与引入方式人工核对，工具不替你下结论",
     "**已知边界**（主 grid 提示「未识别」那一支的触发前提）：它的前提是「文件里**存在** `grid`」，**不是**「存在一个**可判的**主 grid 候选」—— 主列表区为空、或 `grid` 全在 `window` 里的页面，会恒亮一条 `[note] 主 grid 未识别，请人工确认`，而这类页根本没有「主 grid」这个对象（抽样实测 500 份里 7 份、占有 `grid` 文件的 5.6%）。这是**噪声面**：`[note]` 不进 `rc`、不改变任何判定。它的正解应为「`viewport` / `tab` 内无 `grid` 候选 ⇒ 不打」，当前未这么做。⚠️ 与上一条不是同一件事：上一条讲「命中 / 判不出」，本条讲「未识别」那一支的前提写宽了",
@@ -165,6 +164,11 @@
     "references/workflow-notes.md": "evidence"
   },
   "update_history": [
+    {
+      "version": "2.0.0",
+      "date": "2026-12-23",
+      "summary": "模块拆分与命令统一（major）：运行时拆为 scripts/wb_xwl/ 模块包（21 个功能模块加 __init__.py 共 22 个 .py 文件 + scripts/xwl.py 薄启动器，不再转导内部函数，保留 BrokenPipeError 管道早关保护与缺子模块友好 rc=2），wb_xwl/params.py 的 cmd_params 拆分为职责清晰的函数；开发自测拆出 tests/runner/、tests/support/（含共享夹具 params_fixtures.py）与多个 docs_*/new_guards_*/subcommands_*/patch_contract_*/params_paths_* 扁平模块，去除重复样板、死状态与 globals() 复制，补齐可跟踪脱敏夹具 sample-task-data；CLI 全局关闭长选项缩写并统一互斥/校验规则（check --strict 改为 --slot-check error，folders --register 收紧为无值开关，new --from-json 与骨架参数互斥且拒覆模板自身，edit --expect 限正整数且旧锚点不得为空，expand --out 另存拒用 --backup 与已有目标，itemids --suggest 无建议时 stdout 仅输出 []，params --list-fields 与核对页参数互斥且显式坏注册表报 rc=2，--ops/--from-json 拒绝重复 JSON 键）；自测移除 --profile 与 --write-baselines（改为 --require-all 与独立 scripts tests/write_baselines.py）；无 Node 时完整门禁正确把依赖 JS 的子检查记未完成并返回 rc=2。"
+    },
     {
       "version": "1.12.1",
       "date": "2026-12-23",

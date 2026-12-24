@@ -2,47 +2,30 @@
 """自检块实现。由 scripts/selftest.py 按稳定块 ID 调度。"""
 from __future__ import annotations
 
-import ast as ast
-import collections
 import contextlib
 import hashlib
-import importlib.util
 import io
 import json
 import os
-import re
-import shlex
-import shutil
-import subprocess
 import sys
-import tempfile
-import time
-import tokenize
-import traceback
-from unittest import mock as _umock
 
-def _load_selftest():
-    here = os.path.dirname(os.path.abspath(__file__))
-    path = os.path.join(os.path.dirname(os.path.dirname(here)), "scripts", "selftest.py")
-    name = "xwl_selftest_runtime"
-    mod = sys.modules.get(name)
-    if mod is None:
-        spec = importlib.util.spec_from_file_location(name, path)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[name] = mod
-        spec.loader.exec_module(mod)
-    return mod
-
-_st = _load_selftest()
-globals().update({k: getattr(_st, k) for k in dir(_st) if not k.startswith("__")})
-
-# 套件自己的 @_cap。导入 selftest 会带入同名装饰器，必须在导入后重新定义。
-_CAP_FN_NAMES = set()
-
-
-def _cap(fn):
-    _CAP_FN_NAMES.add(fn.__name__)
-    return fn
+from tests.support.runtime import (
+    CRLF,
+    EXPECT_JS_LINES,
+    SKILL_ROOT,
+    VALID,
+    cap_run as _cap_run,
+    run as _run,
+    run_check as _run_check,
+)
+from tests.support.guards import (
+    cap as _cap,
+)
+from wb_xwl import codec as wb_codec
+from wb_xwl import editing as wb_editing
+from wb_xwl import files as wb_files
+from wb_xwl import patch as wb_patch
+from wb_xwl import tree as wb_tree
 
 @_cap
 def _check_basics(tmp, node, failures, write) -> None:
@@ -50,11 +33,11 @@ def _check_basics(tmp, node, failures, write) -> None:
 
     # ---- 0. 前置：合法样本必须能被解析，且 JS 是真实换行 ----
     try:
-        obj = xwl.parse_xwl(VALID)
-        clicks = [c for n, c in xwl.collect_events(obj) if n == "click"]
+        obj = wb_codec.parse_xwl(VALID)
+        clicks = [c for n, c in wb_tree.collect_events(obj) if n == "click"]
         assert len(clicks) == 1, clicks
         assert len(clicks[0].splitlines()) == EXPECT_JS_LINES, repr(clicks[0])
-        sqls = xwl.collect_sql(obj)
+        sqls = wb_tree.collect_sql(obj)
         assert any("select 1 from dual" in s for _, s in sqls), sqls
         assert all('\\"' not in s for _, s in sqls)
         print("[ok]  前置：合法样本解析、事件抽取、SQL 抽取均正确")
@@ -108,7 +91,7 @@ def _check_basics(tmp, node, failures, write) -> None:
     else:
         print("[ok]  ④ 宽容面：尾随逗号（对象）放行")
 
-    if xwl._strip_trailing_commas("[1,2,]") != "[1,2]":
+    if wb_codec._strip_trailing_commas("[1,2,]") != "[1,2]":
         failures.append("④ 宽容面：数组尾随逗号 `[1,2,]` 未被归一")
     else:
         print("[ok]  ④ 宽容面：尾随逗号（数组）归一")
@@ -123,9 +106,9 @@ def _check_basics(tmp, node, failures, write) -> None:
 
     # 字符串感知（安全边界）：字符串内的 `,}` 不得被删、外层尾随逗号要删、其值不变。
     _src = '{"s":"a,}","b":2,}'
-    _strip = xwl._strip_trailing_commas(_src)
+    _strip = wb_codec._strip_trailing_commas(_src)
     try:
-        _parsed = xwl.parse_xwl(_src)
+        _parsed = wb_codec.parse_xwl(_src)
     except Exception as exc:  # noqa: BLE001
         _parsed = "ERR:%s" % exc
     if _strip != '{"s":"a,}","b":2}' or _parsed != {"s": "a,}", "b": 2}:
@@ -135,8 +118,8 @@ def _check_basics(tmp, node, failures, write) -> None:
         print("[ok]  ④ 宽容面：字符串内的逗号不被误删（值不变）")
 
     # 反面钉住：④ 放宽了「尾随逗号」，但 equivalent 仍须严（两者取向不许统一）。
-    if (xwl.equivalent({"a": 1}, {"a": 1.0}) or xwl.equivalent({"a": True}, {"a": 1})
-            or xwl.equivalent({"a": 1, "b": 2}, {"b": 2, "a": 1})):
+    if (wb_codec.equivalent({"a": 1}, {"a": 1.0}) or wb_codec.equivalent({"a": True}, {"a": 1})
+            or wb_codec.equivalent({"a": 1, "b": 2}, {"b": 2, "a": 1})):
         failures.append("④ 放宽尾随逗号后 equivalent 被连带放宽（1≠1.0 / true≠1 / 键序不同仍须不等）")
     else:
         print("[ok]  反面：equivalent 仍严（1≠1.0 / true≠1 / 键序不同）")
@@ -150,14 +133,14 @@ def _check_basics(tmp, node, failures, write) -> None:
     #   （键被补上引号、解析由失败变为成功）。那正是 docstring 禁止的改法：会把
     #   「键名拼错」变成「静默补引号」。⚠️ 两条都只调**纯函数**，不起子进程。
     _dash_key = '{"configs":{"itemId":"v",label-width:"85"}}'
-    _dash_norm = xwl.loader_normalize(_dash_key)
+    _dash_norm = wb_codec.loader_normalize(_dash_key)
     if '"label-width"' in _dash_norm:
         failures.append(
             "④ 能力边界：键位 token 面被放宽了？键含 `-` 的**未加引号**键**不应**被补引号"
             "（`references/faq.md` ④ 的能力边界）: normalize=%r" % _dash_norm)
     else:
         print("[ok]  ④ 能力边界：键含 `-` 的未引号键不被补引号（归一化层）")
-    if xwl.loader_parse_or_none(_dash_key) is not None:
+    if wb_codec.loader_parse_or_none(_dash_key) is not None:
         failures.append(
             "④ 能力边界：键含 `-` 的未引号键不应解析成功 —— 该形态应判 ④ FAIL"
             "（`check` rc=1；`params`／`dump` rc=2）")
@@ -217,7 +200,7 @@ def _check_basics(tmp, node, failures, write) -> None:
     _pc_ops = os.path.join(tmp, "chain_ops.json")
     with open(_pc_ops, "w", encoding="utf-8") as _fh:
         json.dump([{"op": "set", "path": ["title"], "value": "t2"}], _fh)
-    _prc, _pout = _run(xwl.cmd_patch, file=_pc, ops=_pc_ops, indent=1, eol="auto",
+    _prc, _pout = _run(wb_patch.cmd_patch, file=_pc, ops=_pc_ops, indent=1, eol="auto",
                        dry_run=False, backup=False, node=None, no_js=True)
     if _prc != 0:
         failures.append("patch 对 ⑧-违规样本 rc=%d（应 0：⑧ 不进写盘后自检）:\n%s" % (_prc, _pout))
@@ -241,7 +224,7 @@ def _check_basics(tmp, node, failures, write) -> None:
     })()
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        rc = xwl.cmd_edit(ns)
+        rc = wb_editing.cmd_edit(ns)
     same = open(p, "rb").read().decode("utf-8") == VALID
     if rc == 0 or not same:
         failures.append("edit 对不存在的锚点未拒绝，或文件被改动")
@@ -259,7 +242,7 @@ def _check_basics(tmp, node, failures, write) -> None:
     ns.old_file, ns.new_file = old2, new2
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        rc = xwl.cmd_edit(ns)
+        rc = wb_editing.cmd_edit(ns)
     after = open(p, "rb").read()
     ok = (
         rc == 0
@@ -290,12 +273,12 @@ def _check_basics(tmp, node, failures, write) -> None:
 
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        rc = xwl.cmd_expand(_expand_ns(one))
+        rc = wb_editing.cmd_expand(_expand_ns(one))
     text_out = open(one, "rb").read().decode("utf-8")
     checks = {
         "expand 返回码 0": rc == 0,
         "expand 产出多行": text_out.count("\n") >= 4,
-        "expand 语义等价": xwl.parse_xwl(text_out) == xwl.parse_xwl(compact),
+        "expand 语义等价": wb_codec.parse_xwl(text_out) == wb_codec.parse_xwl(compact),
         "expand 单元素对象内联": '"configs": {"itemId": "module"}' in text_out,
         "expand 数组紧凑 [{": "[{" in text_out,
         "expand 无尾换行": not text_out.endswith("\n"),
@@ -309,12 +292,12 @@ def _check_basics(tmp, node, failures, write) -> None:
     # ---- 6. 值里的「字面反斜杠 + n」：两种模式都应语义无损 ----
     # 值 = SQL 里的字面 \n（该值在 JSON 里写作 \\n）
     lit_compact = '{"sql":"select 1 SEPARATOR\'\\\\n\'"}'
-    obj_lit = xwl.parse_xwl(lit_compact)
-    safe_out = xwl.dumps_designer(obj_lit, 1, "\r\n", safe=True)
-    faithful_out = xwl.dumps_designer(obj_lit, 1, "\r\n", safe=False)
+    obj_lit = wb_codec.parse_xwl(lit_compact)
+    safe_out = wb_codec.dumps_designer(obj_lit, 1, "\r\n", safe=True)
+    faithful_out = wb_codec.dumps_designer(obj_lit, 1, "\r\n", safe=False)
     for name, cond in {
-        "忠实模式保语义": xwl.parse_xwl(faithful_out) == obj_lit,
-        "安全模式保语义": xwl.parse_xwl(safe_out) == obj_lit,
+        "忠实模式保语义": wb_codec.parse_xwl(faithful_out) == obj_lit,
+        "安全模式保语义": wb_codec.parse_xwl(safe_out) == obj_lit,
         "两种模式磁盘形态不同": safe_out != faithful_out,
     }.items():
         if cond:
@@ -339,9 +322,9 @@ def _check_basics(tmp, node, failures, write) -> None:
                           "node": node, "no_js": node is None})()
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        rc = xwl.cmd_patch(ns3)
+        rc = wb_patch.cmd_patch(ns3)
     after = open(pf, "rb").read().decode("utf-8")
-    po = xwl.parse_xwl(after)
+    po = wb_codec.parse_xwl(after)
     for name, cond in {
         "patch 返回码 0": rc == 0,
         "patch 已改 title": po.get("title") == "改后标题",
@@ -541,7 +524,6 @@ def _xwl_string_control_cli_cases(tmp):
           "既有备份和轮换副本均不改，既有坏源可经 edit 修复")
     return []
 
-
 @_cap
 def _check_basics_tail(tmp, failures) -> None:
     """`_check_basics` 的尾部（有界下沉，判据文本逐字未改）。
@@ -577,7 +559,9 @@ def _check_basics_tail(tmp, failures) -> None:
     #    注入 = 把任一处 `equivalent(parse_xwl(out), obj)` 换成 `==` ⇒ 该命令探针 0 次 ⇒ 红。
     #    比源码文本断言更稳（调用被抽成 helper 时不假红）。
     _probe = {"n": 0}
-    _real_equiv = xwl.equivalent
+    _real_equiv = wb_codec.equivalent
+    _real_edit_equiv = wb_editing.equivalent
+    _real_patch_equiv = wb_patch.equivalent
 
     def _counting_equiv(a, b):
         _probe["n"] += 1
@@ -593,15 +577,17 @@ def _check_basics_tail(tmp, failures) -> None:
     _k8_new = os.path.join(tmp, "k8callsite_new.xwl")
     _k8_fail = []
     try:
-        xwl.equivalent = _counting_equiv      # type: ignore[assignment]
+        wb_codec.equivalent = _counting_equiv      # type: ignore[assignment]
+        wb_editing.equivalent = _counting_equiv    # type: ignore[assignment]
+        wb_patch.equivalent = _counting_equiv      # type: ignore[assignment]
         for _lbl, _fn, _kw in (
-                ("expand", xwl.cmd_expand,
+                ("expand", wb_editing.cmd_expand,
                  {"file": _k8, "out": None, "indent": 1, "eol": "auto", "safe": False,
                   "dry_run": True, "backup": False, "node": None, "no_js": True}),
-                ("patch", xwl.cmd_patch,
+                ("patch", wb_patch.cmd_patch,
                  {"file": _k8, "ops": _k8ops, "indent": 1, "eol": "auto",
                   "dry_run": True, "backup": False, "node": None, "no_js": True}),
-                ("new", xwl.cmd_new,
+                ("new", wb_editing.cmd_new,
                  {"out": _k8_new, "kind": "page", "from_json": None, "title": "K8",
                   "roles": None, "eol": "lf", "indent": 1, "force": False,
                   "dry_run": True, "node": None, "no_js": True})):
@@ -612,7 +598,9 @@ def _check_basics_tail(tmp, failures) -> None:
             if _probe["n"] <= _before:
                 _k8_fail.append("%s 未调用模块级 equivalent（探针 0 次）" % _lbl)
     finally:
-        xwl.equivalent = _real_equiv          # type: ignore[assignment]
+        wb_codec.equivalent = _real_equiv          # type: ignore[assignment]
+        wb_editing.equivalent = _real_edit_equiv   # type: ignore[assignment]
+        wb_patch.equivalent = _real_patch_equiv    # type: ignore[assignment]
     if _k8_fail:
         failures.extend("调用点：" + m for m in _k8_fail)
     else:
@@ -693,7 +681,7 @@ def _check_basics_tail(tmp, failures) -> None:
         def __exit__(self, *a): self._f.close(); return False
     os.fdopen = lambda fd, *a, **k: _BoomF(_real_fdopen(fd, *a, **k))
     try:
-        xwl.write_text(_a4, '{"title":"NEW-SHOULD-NOT-LAND"}')
+        wb_files.write_text(_a4, '{"title":"NEW-SHOULD-NOT-LAND"}')
         _a4_raised = False
     except Exception:
         _a4_raised = True

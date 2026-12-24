@@ -238,6 +238,22 @@
       "negative_ids": ["golden.derived", "contract.canonical_order"]
     },
     {
+      "id": "golden.sample_task_data",
+      "file": "skill/tests/task_acceptance_fixtures/sample-task-data/*.json",
+      "block": "$each_file",
+      "scale_ref": 2,
+      "order_type": "by_id",
+      "derive": {
+        "fn": "derive.sample_task_data",
+        "args": { "dir": "skill/tests/task_acceptance_fixtures/sample-task-data" }
+      },
+      "consistency": [
+        "可跟踪的脱敏样本数据，仅含 filename 与 raw",
+        "UTF-8 无 BOM、LF、末尾换行"
+      ],
+      "negative_ids": ["golden.derived"]
+    },
+    {
       "id": "examples.ops",
       "file": "skill/webbuilder-xwl-patch/examples/ops-*.json",
       "block": "$operation_array",

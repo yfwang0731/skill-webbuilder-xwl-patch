@@ -23,11 +23,13 @@
 """
 import argparse
 import collections
+import contextlib
 import io
 import json
 import os
 import re
 import sys
+import threading
 import tokenize
 
 # 默认扫描的文档集（相对 root）
@@ -37,12 +39,84 @@ DEFAULT_REF_GLOB = "references"
 # 历史类 / 免扫描文档（按语义）
 HISTORY_DOCS = {"CHANGELOG.md"}
 
+_ROOT_CTX = threading.local()
+
+
+def _norm_path(path):
+    return os.path.normcase(os.path.realpath(os.path.abspath(str(path))))
+
+
+def _resolve_roots(root, skill_root=None):
+    rr = os.path.abspath(root)
+    if skill_root is not None:
+        sr = os.path.abspath(skill_root)
+        same_ws = _norm_path(os.path.join(rr, "skill")) == _norm_path(sr)
+        return sr, (rr if same_ws else None)
+    if os.path.isfile(os.path.join(rr, "contracts", "registry.json")) or os.path.isdir(
+        os.path.join(rr, "webbuilder-xwl-patch")
+    ):
+        ws = rr if any(os.path.isdir(os.path.join(rr, d)) for d in ("ledger", "tools", "gate")) else None
+        return rr, ws
+    return os.path.join(rr, "skill"), rr
+
+
+@contextlib.contextmanager
+def _use_roots(root, skill_root=None):
+    stack = getattr(_ROOT_CTX, "stack", None)
+    if stack is None:
+        stack = []
+        _ROOT_CTX.stack = stack
+    key = _norm_path(root)
+    sr, ws = _resolve_roots(root, skill_root=skill_root)
+    stack.append((key, sr, ws))
+    try:
+        yield sr, ws
+    finally:
+        stack.pop()
+
+
+def _current_roots(root):
+    key = _norm_path(root)
+    stack = getattr(_ROOT_CTX, "stack", None)
+    if stack:
+        for item_key, sr, ws in reversed(stack):
+            if item_key == key:
+                return sr, ws
+    return _resolve_roots(root)
+
+
 def _p(root, *a):
     return os.path.join(root, *a)
 
-def _load_registry(root):
-    with io.open(_p(root, "skill/contracts/registry.json"), "r", encoding="utf-8-sig") as f:
-        return json.load(f)
+
+def _cp(root, *a):
+    """契约层路径解析：skill/... 严格指向真实开发仓，workspace 域仅在标准工作区可见。"""
+    rel = "/".join(str(x).replace("\\", "/").strip("/") for x in a if str(x) != "")
+    sr, ws = _current_roots(root)
+    if not rel:
+        return ws if ws is not None else sr
+    if rel == "skill":
+        return sr
+    if rel.startswith("skill/"):
+        return os.path.join(sr, rel[6:].replace("/", os.sep))
+    if ws is None and any(rel == d or rel.startswith(d + "/") for d in ("ledger", "gate", "tools")):
+        return os.path.join(sr, "__no_workspace_domain__", rel.replace("/", os.sep))
+    base = ws if ws is not None else os.path.abspath(root)
+    return os.path.join(base, rel.replace("/", os.sep))
+
+
+def _load_registry(root, *, skill_root=None):
+    with _use_roots(root, skill_root=skill_root):
+        with io.open(_cp(root, "skill/contracts/registry.json"), "r", encoding="utf-8-sig") as f:
+            return json.load(f)
+
+
+def _cread(root, rel):
+    try:
+        with io.open(_cp(root, rel), "r", encoding="utf-8", newline="") as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError):
+        return None
 
 def _read(root, rel):
     try:
@@ -99,9 +173,10 @@ def _semver_version(reg):
 
 def _recompute(reg, root):
     """判据侧独立重算：binding_id -> 当前真实规模（int/str）或 None。"""
+    _sr, ws = _current_roots(root)
     out = {}
     try:
-        md = json.load(io.open(_p(root, "skill/webbuilder-xwl-patch/metadata.json"), encoding="utf-8-sig"))
+        md = json.load(io.open(_cp(root, "skill/webbuilder-xwl-patch/metadata.json"), encoding="utf-8-sig"))
         out["metadata.references"] = len(md.get("references") or [])
         out["metadata.layers"] = len(md.get("layers") or {})
         out["metadata.update_history"] = len(md.get("update_history") or [])
@@ -109,34 +184,37 @@ def _recompute(reg, root):
     except Exception:
         pass
     try:
-        bl = json.load(io.open(_p(root, "skill/tests/baseline.json"), encoding="utf-8-sig"))
+        bl = json.load(io.open(_cp(root, "skill/tests/baseline.json"), encoding="utf-8-sig"))
         out["baseline.blocks"] = len(bl.get("blocks") or [])
         out["baseline.doc_guard_blocks"] = len(bl.get("doc_guard_blocks") or {})
     except Exception:
         pass
     try:
-        g = json.load(io.open(_p(root, "skill/tests/task_acceptance_fixtures/golden.json"), encoding="utf-8-sig"))
+        g = json.load(io.open(_cp(root, "skill/tests/task_acceptance_fixtures/golden.json"), encoding="utf-8-sig"))
         out["golden.expected_ids"] = len(g.get("expected_ids") or [])
     except Exception:
         pass
     try:
-        tp = json.load(io.open(_p(root, "skill/webbuilder-xwl-patch/test-prompts.json"), encoding="utf-8-sig"))
+        tp = json.load(io.open(_cp(root, "skill/webbuilder-xwl-patch/test-prompts.json"), encoding="utf-8-sig"))
         out["test_prompts"] = len(tp)
     except Exception:
         pass
+    if ws is not None:
+        try:
+            items = json.load(io.open(_cp(root, "ledger/data/items.json"), encoding="utf-8-sig")).get("items") or []
+            out["ledger.items"] = len(items)
+        except Exception:
+            pass
+        cpd = _cp(root, "ledger/data/checkpoints")
+        if os.path.isdir(cpd):
+            out["ledger.checkpoints"] = len([f for f in os.listdir(cpd) if f.endswith(".json")])
+        icd = _cp(root, "tools/testing/injection/injection-cases")
+        if os.path.isdir(icd):
+            out["injection.cases"] = len([f for f in os.listdir(icd) if f.endswith(".json")])
     try:
-        items = json.load(io.open(_p(root, "ledger/data/items.json"), encoding="utf-8-sig")).get("items") or []
-        out["ledger.items"] = len(items)
-    except Exception:
-        pass
-    cpd = _p(root, "ledger/data/checkpoints")
-    if os.path.isdir(cpd):
-        out["ledger.checkpoints"] = len([f for f in os.listdir(cpd) if f.endswith(".json")])
-    icd = _p(root, "tools/testing/injection/injection-cases")
-    if os.path.isdir(icd):
-        out["injection.cases"] = len([f for f in os.listdir(icd) if f.endswith(".json")])
-    try:
-        xs = io.open(_p(root, "skill/webbuilder-xwl-patch/scripts/xwl.py"), encoding="utf-8-sig").read()
+        _cli_p = _cp(root, "skill/webbuilder-xwl-patch/scripts/wb_xwl/cli.py")
+        _xwl_p = _cli_p if os.path.isfile(_cli_p) else _cp(root, "skill/webbuilder-xwl-patch/scripts/xwl.py")
+        xs = io.open(_xwl_p, encoding="utf-8-sig").read()
         out["subcommands"] = len(set(re.findall(r"add_parser\(\s*['\"]([A-Za-z0-9_\-]+)", xs)))
     except Exception:
         pass
@@ -145,10 +223,10 @@ def _recompute(reg, root):
 def _doc_surface(root, reg):
     """返回 [(rel, text)] 扫描面：分发包文档集 − history − exempt。"""
     exempt = {e["path"] for e in (reg.get("exempt_forms", {}).get("items", []))}
-    dist = _p(root, "skill", "webbuilder-xwl-patch")
+    dist = _cp(root, "skill", "webbuilder-xwl-patch")
     docs = []
     for nm in DEFAULT_DOCS:
-        t = _read(root, "skill/webbuilder-xwl-patch/" + nm)
+        t = _cread(root, "skill/webbuilder-xwl-patch/" + nm)
         if t is not None:
             docs.append((nm, t))
     refdir = os.path.join(dist, DEFAULT_REF_GLOB)
@@ -156,7 +234,7 @@ def _doc_surface(root, reg):
         for f in sorted(os.listdir(refdir)):
             if f.endswith(".md"):
                 rel = "references/" + f
-                t = _read(root, "skill/webbuilder-xwl-patch/" + rel)
+                t = _cread(root, "skill/webbuilder-xwl-patch/" + rel)
                 if t is not None:
                     docs.append((rel, t))
     docs = [(rel, t) for rel, t in docs
@@ -165,7 +243,7 @@ def _doc_surface(root, reg):
     return docs
 
 def _dist_path(root, rel):
-    return _p(root, "skill", "webbuilder-xwl-patch", rel.replace("/", os.sep))
+    return _cp(root, "skill", "webbuilder-xwl-patch", rel.replace("/", os.sep))
 
 def _claim_recompute(root, reg):
     """判据侧独立重算：claim_bindings 的 fn -> 现算值（int）或 None。
@@ -178,7 +256,7 @@ def _claim_recompute(root, reg):
         marker = args.get("marker")
         try:
             if doc and marker is not None:
-                txt = _read(root, "skill/webbuilder-xwl-patch/" + doc)
+                txt = _cread(root, "skill/webbuilder-xwl-patch/" + doc)
                 if txt is None:
                     out[bid] = None
                     continue
@@ -192,31 +270,32 @@ def _claim_recompute(root, reg):
             out[bid] = None
     return out
 
-def check_claims(root, reg):
+def check_claims(root, reg, *, skill_root=None):
     """登记式派生声明校验：对 registry.derived_claims.claims 逐条判「声明值==重算值」。
     返回 violations 列表；空=绿。声明值解析不到或与重算不等 => 红。"""
-    claims = (reg.get("derived_claims") or {}).get("claims") or []
-    rec = _claim_recompute(root, reg)
-    v = []
-    for c in claims:
-        doc = c.get("doc"); rx = c.get("regex"); bid = c.get("binding"); label = c.get("label", c.get("id"))
-        txt = _read(root, "skill/webbuilder-xwl-patch/" + doc)
-        if txt is None:
-            continue  # 文档不存在则本声明不适用（README 常缺声明，是惰性，不判红）
-        try:
-            pyrx = re.sub(r"\(\?<([A-Za-z_][A-Za-z0-9_]*)>", r"(?P<\1>", rx)
-            hits = re.findall(pyrx, txt, re.M)
-        except re.error as e:
-            v.append("claim %s 正则非法: %s" % (c.get("id"), e))
-            continue
-        rv = rec.get(bid)
-        for h in hits:
-            claimed = int(h) if not isinstance(h, tuple) else int(h[0])
-            if rv is None:
-                v.append("claim %s 无法重算 binding=%s（%s）" % (c.get("id"), bid, label))
-            elif claimed != rv:
-                v.append("自称数字不符 %s：文档写 %d，重算 %d" % (label, claimed, rv))
-    return v
+    with _use_roots(root, skill_root=skill_root):
+        claims = (reg.get("derived_claims") or {}).get("claims") or []
+        rec = _claim_recompute(root, reg)
+        v = []
+        for c in claims:
+            doc = c.get("doc"); rx = c.get("regex"); bid = c.get("binding"); label = c.get("label", c.get("id"))
+            txt = _cread(root, "skill/webbuilder-xwl-patch/" + doc)
+            if txt is None:
+                continue  # 文档不存在则本声明不适用（README 常缺声明，是惰性，不判红）
+            try:
+                pyrx = re.sub(r"\(\?<([A-Za-z_][A-Za-z0-9_]*)>", r"(?P<\1>", rx)
+                hits = re.findall(pyrx, txt, re.M)
+            except re.error as e:
+                v.append("claim %s 正则非法: %s" % (c.get("id"), e))
+                continue
+            rv = rec.get(bid)
+            for h in hits:
+                claimed = int(h) if not isinstance(h, tuple) else int(h[0])
+                if rv is None:
+                    v.append("claim %s 无法重算 binding=%s（%s）" % (c.get("id"), bid, label))
+                elif claimed != rv:
+                    v.append("自称数字不符 %s：文档写 %d，重算 %d" % (label, claimed, rv))
+        return v
 
 # 声明形状（用于「待登记」识别）：加粗 `**N 单位**` **紧跟**一个 claim 关键词
 #   （如 `**30 项**清单`、`**25 条**高频问题`）。紧跟＝bold 串后 3 字内含关键词。
@@ -240,12 +319,17 @@ def _version_anchors(reg):
         out.append((re.compile(pyrx), binding))
     return out
 
-def scan(root, reg):
+def scan(root, reg, *, skill_root=None):
     """扫描并逐条归类每个命中。返回 structure: {
          'recompute', 'hits', 'unbound', 'drift', 'prose', 'unclassified', 'bound_ok'
        }
     status ∈ bound_ok / drift / unbound / prose / unclassified。
     """
+    with _use_roots(root, skill_root=skill_root):
+        return _scan_impl(root, reg)
+
+
+def _scan_impl(root, reg):
     anchors = _count_anchors(reg)
     v_anchors = _version_anchors(reg)
     rec = _recompute(reg, root)
@@ -254,7 +338,7 @@ def scan(root, reg):
     claim_anchored_positions = set()
     for c in ((reg.get("derived_claims") or {}).get("claims") or []):
         doc = c.get("doc")
-        txt = _read(root, "skill/webbuilder-xwl-patch/" + doc) if doc else None
+        txt = _cread(root, "skill/webbuilder-xwl-patch/" + doc) if doc else None
         if txt is None:
             continue
         try:
@@ -328,7 +412,7 @@ def scan(root, reg):
             "prose": _sel("prose"), "unclassified": _sel("unclassified"),
             "bound_ok": _sel("bound_ok")}
 
-def check_scan(root, reg):
+def check_scan(root, reg, *, nogit_mode=None, skill_root=None):
     """统一判定（判红面）：把「未绑定 / 漂移 / 待登记 + claims 违规」并入判定结果。
 
     返回 violations 列表；空=绿。判据 ID 前缀 `scan.`：
@@ -338,32 +422,35 @@ def check_scan(root, reg):
       - scan.unclassified：加粗声明形状命中，却既不在锚位、也不被已登记 claim 覆盖（待登记）
     prose（正文语用计数）不计入判定，属已归类合法面。
     """
-    v = []
-    s = scan(root, reg)
-    for x in check_claims(root, reg):
-        v.append("scan.claim: " + x)
-    for h in s["drift"]:
-        v.append("scan.drift: %s:%d 「%s」绑定=%s 重算=%r"
-                 % (h["doc"], h["line"], h["text"], h["binding"], h["recomputed"]))
-    for h in s["unbound"]:
-        v.append("scan.unbound: %s:%d 「%s」绑定=%s 无法重算"
-                 % (h["doc"], h["line"], h["text"], h["binding"]))
-    for h in s["unclassified"]:
-        v.append("scan.unclassified: %s:%d 「%s」声明形状无登记（待登记）"
-                 % (h["doc"], h["line"], h["text"]))
-    for x in guard_active_internal_ids(root):
-        v.append("scan.internal_id: " + x)
-    return v
+    with _use_roots(root, skill_root=skill_root):
+        v = []
+        s = _scan_impl(root, reg)
+        for x in check_claims(root, reg, skill_root=skill_root):
+            v.append("scan.claim: " + x)
+        for h in s["drift"]:
+            v.append("scan.drift: %s:%d 「%s」绑定=%s 重算=%r"
+                     % (h["doc"], h["line"], h["text"], h["binding"], h["recomputed"]))
+        for h in s["unbound"]:
+            v.append("scan.unbound: %s:%d 「%s」绑定=%s 无法重算"
+                     % (h["doc"], h["line"], h["text"], h["binding"]))
+        for h in s["unclassified"]:
+            v.append("scan.unclassified: %s:%d 「%s」声明形状无登记（待登记）"
+                     % (h["doc"], h["line"], h["text"]))
+        if nogit_mode is None:
+            for x in guard_active_internal_ids(root, skill_root=skill_root):
+                v.append("scan.internal_id: " + x)
+        else:
+            nogit_mode("内部编号守卫（scan.internal_id）")
+        return v
 
 
-def guard_active_internal_ids(root):
+def guard_active_internal_ids(root, *, skill_root=None):
     """拒绝活跃提交面重新出现施工身份、内部短号和版本化机器名。
 
     版本别名从 `SKILL.md`、metadata 顶层版本与当前历史项、CHANGELOG 动态派生。
     CHANGELOG 只扫首个版本段，metadata 只扫当前 `update_history[0]`；其他历史字节不扫。
     """
-    workspace = os.path.abspath(root)
-    repo = workspace if os.path.exists(os.path.join(workspace, ".git")) else os.path.join(workspace, "skill")
+    repo, _ws = _resolve_roots(root, skill_root=skill_root)
     files, why = _local_git_scan_scope(repo)
     if files is None:
         return ["内部编号守卫：取不到 git 提交面（%s）" % why]
@@ -814,7 +901,7 @@ def _local_git_scan_scope(root):
     for c in (["ls-files"], ["ls-files", "--others", "--exclude-standard"]):
         try:
             pr = subprocess.run(["git", "-C", root] + c, capture_output=True, text=True,
-                                encoding="utf-8", errors="replace", timeout=120)
+                                encoding="utf-8", errors="replace", timeout=120, env=dict(os.environ))
         except (OSError, ValueError) as exc:
             return None, "%s: %s" % (type(exc).__name__, exc)
         if pr.returncode != 0:
@@ -847,11 +934,22 @@ def main(argv=None):
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--report-only", action="store_true")
     a = ap.parse_args(argv)
-    root = a.root or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    skill_root = None
+    if a.root is None:
+        dev_repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        parent = os.path.dirname(dev_repo)
+        if os.path.basename(dev_repo) == "skill" and any(
+            os.path.isdir(os.path.join(parent, d)) for d in ("ledger", "tools", "gate")
+        ):
+            root, skill_root = parent, dev_repo
+        else:
+            root, skill_root = dev_repo, dev_repo
+    else:
+        root = a.root
     root = os.path.abspath(root)
-    reg = _load_registry(root)
-    s = scan(root, reg)
-    v = check_scan(root, reg)
+    reg = _load_registry(root, skill_root=skill_root)
+    s = scan(root, reg, skill_root=skill_root)
+    v = check_scan(root, reg, skill_root=skill_root)
     if a.json:
         print(json.dumps({"violations": v,
                           "census": {"recompute": s["recompute"],

@@ -2,47 +2,35 @@
 """自检块实现。由 scripts/selftest.py 按稳定块 ID 调度。"""
 from __future__ import annotations
 
-import ast as ast
-import collections
-import contextlib
 import hashlib
-import importlib.util
-import io
 import json
 import os
 import re
-import shlex
-import shutil
-import subprocess
 import sys
-import tempfile
-import time
-import tokenize
-import traceback
-from unittest import mock as _umock
 
-def _load_selftest():
-    here = os.path.dirname(os.path.abspath(__file__))
-    path = os.path.join(os.path.dirname(os.path.dirname(here)), "scripts", "selftest.py")
-    name = "xwl_selftest_runtime"
-    mod = sys.modules.get(name)
-    if mod is None:
-        spec = importlib.util.spec_from_file_location(name, path)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[name] = mod
-        spec.loader.exec_module(mod)
-    return mod
-
-_st = _load_selftest()
-globals().update({k: getattr(_st, k) for k in dir(_st) if not k.startswith("__")})
-
-# 套件自己的 @_cap。导入 selftest 会带入同名装饰器，必须在导入后重新定义。
-_CAP_FN_NAMES = set()
-
-
-def _cap(fn):
-    _CAP_FN_NAMES.add(fn.__name__)
-    return fn
+from tests.support.runtime import (
+    STATE,
+    SKILL_ROOT,
+    cap_run as _cap_run,
+    run as _run,
+    run_check as _run_check,
+    run_cli as _run_cli,
+)
+from tests.runner.reporting import (
+    mark_sub as _mark_sub,
+)
+from tests.support.guards import (
+    cap as _cap,
+)
+from wb_xwl import cli as wb_cli
+from wb_xwl import codec as wb_codec
+from wb_xwl import controls as wb_controls
+from wb_xwl import editing as wb_editing
+from wb_xwl import files as wb_files
+from wb_xwl import inspect_fields as wb_inspect_fields
+from wb_xwl import itemids as wb_itemids
+from wb_xwl import patch as wb_patch
+from wb_xwl import requests_xwl as wb_requests_xwl
 
 _REG_SRC_LINE_UNFOUND = "控件注册表: 未找到（normalName 白名单 = 注册表 ∪ 内置兜底）"
 
@@ -265,10 +253,14 @@ _BC19_CLEAN_BEFORE = (
     b' "pageLink": ""\n'
     b'}'
 )
+
 _BC19_CLEAN_AFTER = _BC19_CLEAN_BEFORE.replace(
     b' "title": "",', b' "title": "Slot contract",', 1)
+
 _BC19_OPS = b'[{"op":"set","path":["title"],"value":"Slot contract"}]\r\n'
+
 _BC19_MARKER_LINE = "[ok]   ⑪ 写前槽位检查通过（无新增问题）"
+
 _BC19_OLD_STDOUT_LINES = (
     "源文件: 226 B | 换行=LF | 是否设计器原样排版: 是（重排后与原文逐字节一致，diff 只含本次改动）",
     "[ok]   已应用 1 个 op",
@@ -311,7 +303,7 @@ def _check_bc_contract(tmp, node, failures, write) -> None:
 
     def _styles(p):
         with open(p, "rb") as fh:
-            return xwl.eol_styles(fh.read().decode("utf-8"))
+            return wb_files.eol_styles(fh.read().decode("utf-8"))
 
     def _reg_line(out):
         for ln in out.splitlines():
@@ -328,7 +320,7 @@ def _check_bc_contract(tmp, node, failures, write) -> None:
         {"type": "panel", "configs": {"itemId": "C1", "normalName": "C"}, "children": []},
         {"type": "panel", "configs": {"itemId": "C2", "normalName": "C"}, "children": []},
     ]}
-    keys1 = {g["name"] for g in xwl.audit_itemids(tree1)["groups"]}
+    keys1 = {g["name"] for g in wb_itemids.audit_itemids(tree1)["groups"]}
     miss1 = [w for w in ("A", "B", "C") if w not in keys1]
     f1 = (["三类碰撞未按注册键各成一组，缺 %s（实得 %s）" % (miss1, sorted(keys1))] if miss1 else [])
     _ok("三类碰撞各一成组（同 itemId / normalName 撞 itemId / 两个 normalName 重复）", f1)
@@ -341,7 +333,7 @@ def _check_bc_contract(tmp, node, failures, write) -> None:
         {"type": "panel", "configs": {"itemId": "plain"}, "children": []},
         {"type": "panel", "configs": {"itemId": "plain"}, "children": []},
     ]}
-    rep2 = xwl.audit_itemids(tree2)
+    rep2 = wb_itemids.audit_itemids(tree2)
     lv2 = {g["name"]: g["level"] for g in rep2["groups"]}
     f2 = []
     if lv2.get("refd") != "error":
@@ -359,7 +351,7 @@ def _check_bc_contract(tmp, node, failures, write) -> None:
         {"type": "panel", "configs": {"itemId": "z1", "normalName": ""}, "children": []},
         {"type": "panel", "configs": {"itemId": "z1"}, "children": []},
     ]}
-    keys3 = {g["name"] for g in xwl.audit_itemids(tree3)["groups"]}
+    keys3 = {g["name"] for g in wb_itemids.audit_itemids(tree3)["groups"]}
     f3 = []
     if "only" not in keys3:
         f3.append("只有 normalName 的节点未参与注册键分组（缺 only）")
@@ -372,7 +364,7 @@ def _check_bc_contract(tmp, node, failures, write) -> None:
         {"type": "panel", "configs": {"itemId": "p1"}, "children": [],
          "events": {"click": "app['p1'].refresh(); app[\"p1\"].focus(); app['a' + b].y();"}},
     ]}
-    refs4 = xwl.js_refs_of(tree4, filtered=False)
+    refs4 = wb_itemids.js_refs_of(tree4, filtered=False)
     f4 = []
     if "p1" not in refs4:
         f4.append("js_refs_of 未认 app['p1'] / app[\"p1\"] 为引用")
@@ -390,13 +382,13 @@ def _check_bc_contract(tmp, node, failures, write) -> None:
         ops = os.path.join(tmp, "bc5p_%s_ops.json" % tag)
         with open(ops, "w", encoding="utf-8") as fh:
             json.dump([{"op": "set", "path": ["title"], "value": "t2"}], fh, ensure_ascii=False)
-        _run(xwl.cmd_patch, file=p, ops=ops, indent=1, eol="auto",
+        _run(wb_patch.cmd_patch, file=p, ops=ops, indent=1, eol="auto",
              dry_run=False, backup=False, node=None, no_js=True)
         return p
 
     def _expand_src(src_text, tag):
         p = write("bc5e_%s.xwl" % tag, src_text)
-        _run(xwl.cmd_expand, file=p, eol="auto", indent=1, safe=False,
+        _run(wb_editing.cmd_expand, file=p, eol="auto", indent=1, safe=False,
              dry_run=False, out=None, backup=False, node=None, no_js=True)
         return p
 
@@ -404,7 +396,7 @@ def _check_bc_contract(tmp, node, failures, write) -> None:
         p = write("bc5t_%s.xwl" % tag, src_text)
         oldp = write("bc5o_%s.txt" % tag, '"title": "t"')
         newp = write("bc5n_%s.txt" % tag, '"title": "t2"')
-        _run(xwl.cmd_edit, target=p, old_file=oldp, new_file=newp, expect=1,
+        _run(wb_editing.cmd_edit, target=p, old_file=oldp, new_file=newp, expect=1,
              dry_run=False, backup=False, node=None, no_js=True)
         return p
 
@@ -445,7 +437,7 @@ def _check_bc_contract(tmp, node, failures, write) -> None:
     f7 = []
     for _lit, _gt in (("1.0", _GOLDEN_FLOAT_ONE), ("0.0", _GOLDEN_FLOAT_ZERO)):
         p = write("bc7_%s.xwl" % _lit, '{"a": %s, "children": []}' % _lit)
-        rc, _o = _run(xwl.cmd_expand, file=p, eol="auto", indent=1, safe=False,
+        rc, _o = _run(wb_editing.cmd_expand, file=p, eol="auto", indent=1, safe=False,
                       dry_run=False, out=None, backup=False, node=None, no_js=True)
         with open(p, "rb") as _fh7:
             _got7 = _fh7.read()
@@ -461,7 +453,7 @@ def _check_bc_contract(tmp, node, failures, write) -> None:
     ops7 = os.path.join(tmp, "bc7_ops.json")
     with open(ops7, "w", encoding="utf-8") as fh:
         json.dump([{"op": "set", "path": ["title"], "value": "t2"}], fh, ensure_ascii=False)
-    rc7p, _o = _run(xwl.cmd_patch, file=p7p, ops=ops7, indent=1, eol="auto",
+    rc7p, _o = _run(wb_patch.cmd_patch, file=p7p, ops=ops7, indent=1, eol="auto",
                     dry_run=False, backup=False, node=None, no_js=True)
     with open(p7p, "rb") as _fh7p:
         _got7p = _fh7p.read()
@@ -476,9 +468,9 @@ def _check_bc_contract(tmp, node, failures, write) -> None:
 
     # ---- 反面：1 与 1.0 仍不相等（守值类型可区分）----
     f8 = []
-    if xwl.equivalent({"a": 1}, {"a": 1.0}):
+    if wb_codec.equivalent({"a": 1}, {"a": 1.0}):
         f8.append("equivalent 把 1 与 1.0 判成相等（值类型漂移会重新静默通过）")
-    if xwl.equivalent({"a": True}, {"a": 1}):
+    if wb_codec.equivalent({"a": True}, {"a": 1}):
         f8.append("equivalent 把 true 与 1 判成相等")
     _ok("反面：equivalent 下 1 ≠ 1.0、true ≠ 1（值类型仍可区分）", f8)
 
@@ -492,7 +484,7 @@ def _check_bc_contract(tmp, node, failures, write) -> None:
     for _g_name, _g_text in _gk:
         _g_want = _g_text.encode("utf-8")
         _g_path = write("bcg_%s.xwl" % _g_name, _g_text)
-        _g_rc, _g_out = _run(xwl.cmd_expand, file=_g_path, eol="auto", indent=1, safe=False,
+        _g_rc, _g_out = _run(wb_editing.cmd_expand, file=_g_path, eol="auto", indent=1, safe=False,
                              dry_run=False, out=None, backup=False, node=None, no_js=True)
         with open(_g_path, "rb") as _g_fh:
             _g_got = _g_fh.read()
@@ -520,22 +512,22 @@ def _check_bc_contract(tmp, node, failures, write) -> None:
 
     # ---- CR 占多数的混合源产出不得是 CR（两层规则）----
     f10 = []
-    if xwl.pick_eol_for_auto("a\rb\rc\rd\r\ne\n") != "crlf":
+    if wb_files.pick_eol_for_auto("a\rb\rc\rd\r\ne\n") != "crlf":
         f10.append("CR 占多数的混合源未按「只在 CRLF/LF 取多数」返回（得 %r）"
-                   % xwl.pick_eol_for_auto("a\rb\rc\rd\r\ne\n"))
-    if xwl.pick_eol_for_auto("a\r\nb\nc\n") != "lf":
+                   % wb_files.pick_eol_for_auto("a\rb\rc\rd\r\ne\n"))
+    if wb_files.pick_eol_for_auto("a\r\nb\nc\n") != "lf":
         f10.append("LF 占多数的混合源应返回 lf")
-    if xwl.pick_eol_for_auto("a\r\nb\n") != "crlf":
+    if wb_files.pick_eol_for_auto("a\r\nb\n") != "crlf":
         f10.append("CRLF/LF 等量时应取 crlf")
-    if xwl.pick_eol_for_auto("a\rb\r") != "cr":
+    if wb_files.pick_eol_for_auto("a\rb\r") != "cr":
         f10.append("纯 CR 源（单一风格）应沿用以 cr")
-    if xwl.pick_eol_for_auto("nownewline") != "lf":
+    if wb_files.pick_eol_for_auto("nownewline") != "lf":
         f10.append("无换行源应回退 lf")
     _ok("pick_eol_for_auto：CR 占多数 ⇒ 取 CRLF/LF（绝不 cr）；等量取 CRLF；纯 CR 沿用 cr", f10)
 
     # ---- itemids / params / check ⑦ 打印同一句注册表来源 ----
     p11 = write("bc11.xwl", json.dumps(_page(), ensure_ascii=False, indent=1))
-    _ri, out_i = _run(xwl.cmd_itemids, file=p11, controls=None, name=None, suggest=False,
+    _ri, out_i = _run(wb_itemids.cmd_itemids, file=p11, controls=None, name=None, suggest=False,
                       fix="auto", json=False, dups_only=False)
     # 经 `_run_cli`（子进程真 CLI）取值：同 12b/15 的起因 —— 直调时被测行为一旦抛异常，异常冲出
     #   `_run` ⇒「注册表来源行」断言没跑到；经 CLI 则异常被隔离、红行必落在那条断言上。`params` 不传 = 与
@@ -563,7 +555,7 @@ def _check_bc_contract(tmp, node, failures, write) -> None:
          "events": {"click": "app.iA.setDisabled(true);"}},
         {"type": "button", "configs": {"itemId": "iB", "normalName": "iA"}, "children": []},
     ]), ensure_ascii=False, indent=1))
-    _r12, out12 = _run(xwl.cmd_itemids, file=p12, controls=None, name=None, suggest=False,
+    _r12, out12 = _run(wb_itemids.cmd_itemids, file=p12, controls=None, name=None, suggest=False,
                        fix="auto", json=True, dups_only=False)
     f12 = []
     try:
@@ -586,7 +578,7 @@ def _check_bc_contract(tmp, node, failures, write) -> None:
             f12.append("groups[].name 应为注册键 iA（语义：name = 注册键），实得 %r" % g.get("name"))
         if g.get("itemIds") != ["iA", "iB"]:
             f12.append("groups[].itemIds 应为 ['iA','iB']，实得 %r" % g.get("itemIds"))
-    _r12b, out12b = _run(xwl.cmd_itemids, file=p12, controls=None, name="iA", suggest=False,
+    _r12b, out12b = _run(wb_itemids.cmd_itemids, file=p12, controls=None, name="iA", suggest=False,
                          fix="auto", json=True, dups_only=False)
     try:
         nodes12 = json.loads(out12b)
@@ -599,9 +591,9 @@ def _check_bc_contract(tmp, node, failures, write) -> None:
         "configs": {"itemId": {"type": "string"}, "text": {"type": "string"}},
         "events": {"click": {"type": ""}},
     }]}, ensure_ascii=False))
-    _rs, out_schema = _run(xwl.cmd_schema, type="button", controls=schema_controls,
+    _rs, out_schema = _run(wb_inspect_fields.cmd_schema, type="button", controls=schema_controls,
                            list=False, tree=False, skeleton=False, json=True)
-    _rl, out_schema_list = _run(xwl.cmd_schema, type=None, controls=schema_controls,
+    _rl, out_schema_list = _run(wb_inspect_fields.cmd_schema, type=None, controls=schema_controls,
                                 list=True, tree=False, skeleton=False, json=True)
     try:
         schema_payload = json.loads(out_schema)
@@ -620,13 +612,13 @@ def _check_bc_contract(tmp, node, failures, write) -> None:
     # ---- patch / expand 的具体化提示（三类计数）----
     noncanon = json.dumps(_page(), ensure_ascii=False, indent=4)   # 缩进 4 ≠ 设计器 1 ⇒ 非原样
     pe13 = write("bc13_expand.xwl", noncanon)
-    _re13, out_e13 = _run(xwl.cmd_expand, file=pe13, eol="auto", indent=1, safe=False,
+    _re13, out_e13 = _run(wb_editing.cmd_expand, file=pe13, eol="auto", indent=1, safe=False,
                           dry_run=False, out=None, backup=False, node=None, no_js=True)
     pp13 = write("bc13_patch.xwl", noncanon)
     ops13 = os.path.join(tmp, "bc13_ops.json")
     with open(ops13, "w", encoding="utf-8") as fh:
         json.dump([{"op": "set", "path": ["title"], "value": "t2"}], fh, ensure_ascii=False)
-    _rp13, out_p13 = _run(xwl.cmd_patch, file=pp13, ops=ops13, indent=1, eol="auto",
+    _rp13, out_p13 = _run(wb_patch.cmd_patch, file=pp13, ops=ops13, indent=1, eol="auto",
                           dry_run=True, backup=False, node=None, no_js=True)
     f13 = []
     pat = re.compile(r"缩进 (\d+) 处 / \\uXXXX 转义 (\d+) 处 / 数字形态 (\d+) 处")
@@ -649,15 +641,15 @@ def _check_bc_contract(tmp, node, failures, write) -> None:
             "h.load({ out: app.get('p3') });")
     tree15 = {"children": [{"type": "button", "configs": {}, "children": [],
                             "events": {"click": js15}}]}
-    ids15 = xwl.js_refs_of(tree15, filtered=False)                 # itemids 侧（含 app.get 类）
+    ids15 = wb_itemids.js_refs_of(tree15, filtered=False)                 # itemids 侧（含 app.get 类）
     ids15_shared = ids15
-    pm15 = {n for _k, conts, _kk, _raw in xwl.find_transfers(js15, xwl.field_types(None))
+    pm15 = {n for _k, conts, _kk, _raw in wb_requests_xwl.find_transfers(js15, wb_controls.field_types(None))
             for n in conts}
     f15 = []
     # 前置①：样本里 `_APP_REF_BRACKET` 必须**恰好**认到 {p1}（字面比对，防样本被改空/改形）
-    if set(xwl._APP_REF_BRACKET.findall(js15)) != {"p1"}:
+    if set(wb_controls._APP_REF_BRACKET.findall(js15)) != {"p1"}:
         f15.append("fixture 失效：样本里 _APP_REF_BRACKET 未恰好认到 {p1}（实得 %s）"
-                   % sorted(xwl._APP_REF_BRACKET.findall(js15)))
+                   % sorted(wb_controls._APP_REF_BRACKET.findall(js15)))
     # 前置②③：两侧都必须**真的**认到 app['名'](p1) —— 否则下面的"一致性"会因**对称失明**而假绿
     if "p1" not in pm15:
         f15.append("params 侧未认 app['名'](p1) ⇒ 断言空转（实得容器名 %s）" % sorted(pm15))
@@ -731,7 +723,7 @@ def _check_bc_contract_tail(tmp, write, node, bc, _page, _ok) -> None:
 
     # ---- 段 32：干净 patch stdout 只新增一行；help options 含三档与默认值 ----
     f19 = []
-    top = xwl.build_parser()
+    top = wb_cli.build_parser()
     subs = next((a for a in top._actions if getattr(a, "choices", None)), None)
     for name in ("patch", "new"):
         helptext = subs.choices[name].format_help() if subs is not None else ""
@@ -787,22 +779,33 @@ def _check_bc_contract_tail(tmp, write, node, bc, _page, _ok) -> None:
             issues.append("⑪ 通过行未紧跟语义等价比对且位于备份/写入之前")
         return issues
 
-    if rc19 != 0:
-        f19.append("干净 patch rc=%r（应 0）" % rc19)
-    f19.extend(_stdout_issues(out19b))
-    if err19b != b"":
-        f19.append("干净 patch stderr 应精确为空，实得 %r" % err19b)
-    for live_name, expected_bytes in (("clean.xwl", _BC19_CLEAN_AFTER),
-                                      ("clean.xwl.bak", _BC19_CLEAN_BEFORE)):
-        live = os.path.join(run_dir, live_name)
-        if not os.path.isfile(live) or open(live, "rb").read() != expected_bytes:
-            f19.append("%s 与冻结基线字节不同" % live_name)
+    if not node:
+        _mark_sub(STATE["SUBCHECKS"], "js.bc19_clean", "未完成",
+                  "Node 不可用，干净 patch bc19 逐字输出基线对比未执行")
+        print("[note] 未执行：干净 patch bc19 逐字输出基线对比（Node 不可用）")
+    else:
+        _bc19c_before = len(f19)
+        if rc19 != 0:
+            f19.append("干净 patch rc=%r（应 0）" % rc19)
+        f19.extend(_stdout_issues(out19b))
+        if err19b != b"":
+            f19.append("干净 patch stderr 应精确为空，实得 %r" % err19b)
+        for live_name, expected_bytes in (("clean.xwl", _BC19_CLEAN_AFTER),
+                                          ("clean.xwl.bak", _BC19_CLEAN_BEFORE)):
+            live = os.path.join(run_dir, live_name)
+            if not os.path.isfile(live) or open(live, "rb").read() != expected_bytes:
+                f19.append("%s 与冻结基线字节不同" % live_name)
+        if len(f19) == _bc19c_before:
+            _mark_sub(STATE["SUBCHECKS"], "js.bc19_clean", "通过", "干净 patch bc19 JS 校验基线通过")
+        else:
+            _mark_sub(STATE["SUBCHECKS"], "js.bc19_clean", "失败", "干净 patch bc19 JS 校验基线失败")
 
-    missing_marker = out19b.replace(marker, b"", 1)
+    base_for_neg = out19b if node else expected_stdout
+    missing_marker = base_for_neg.replace(marker, b"", 1)
     moved_marker = missing_marker.replace(
         (_BC19_OLD_STDOUT_LINES[3] + os.linesep).encode("utf-8"),
         (_BC19_OLD_STDOUT_LINES[3] + os.linesep).encode("utf-8") + marker, 1)
-    extra_output = out19b + "未声明输出".encode("utf-8") + line_break
+    extra_output = base_for_neg + "未声明输出".encode("utf-8") + line_break
     for label, mutated in (("标记缺失", missing_marker),
                            ("标记移动", moved_marker),
                            ("额外输出", extra_output)):

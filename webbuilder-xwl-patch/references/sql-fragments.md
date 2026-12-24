@@ -401,10 +401,10 @@ Invoke-Xwl @('new', $PagePath, '--kind', 'page', '--title', 'Demo page')
 Invoke-Xwl @('patch', $PagePath, '--ops', $PageOpsPath)
 Invoke-Xwl @('sqlrefs', $SqlPath)
 Invoke-Xwl @('params', $PagePath, '--strict', '--module-root', $ModuleRoot)
-Invoke-Xwl @('check', $PagePath, $SqlPath, '--strict')
+Invoke-Xwl @('check', $PagePath, $SqlPath, '--slot-check', 'error')
 ```
 
-该链的 `sqlrefs` 应报告 `{#whereSql#}` 已由同文件 `serverScript` 提供，`params --strict --module-root $ModuleRoot` 应报告 `STATUS` 已由显式调用提供，末尾 `check --strict` 应为 `ALL OK`。
+该链的 `sqlrefs` 应报告 `{#whereSql#}` 已由同文件 `serverScript` 提供，`params --strict --module-root $ModuleRoot` 应报告 `STATUS` 已由显式调用提供，末尾 `check --slot-check error` 应为 `ALL OK`。
 
 静态命令的证据分工：
 

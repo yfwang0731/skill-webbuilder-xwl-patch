@@ -2,47 +2,18 @@
 """自检块实现。由 scripts/selftest.py 按稳定块 ID 调度。"""
 from __future__ import annotations
 
-import ast as ast
-import collections
-import contextlib
-import hashlib
-import importlib.util
-import io
 import json
 import os
-import re
-import shlex
-import shutil
-import subprocess
 import sys
-import tempfile
-import time
-import tokenize
-import traceback
-from unittest import mock as _umock
 
-def _load_selftest():
-    here = os.path.dirname(os.path.abspath(__file__))
-    path = os.path.join(os.path.dirname(os.path.dirname(here)), "scripts", "selftest.py")
-    name = "xwl_selftest_runtime"
-    mod = sys.modules.get(name)
-    if mod is None:
-        spec = importlib.util.spec_from_file_location(name, path)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[name] = mod
-        spec.loader.exec_module(mod)
-    return mod
-
-_st = _load_selftest()
-globals().update({k: getattr(_st, k) for k in dir(_st) if not k.startswith("__")})
-
-# 套件自己的 @_cap。导入 selftest 会带入同名装饰器，必须在导入后重新定义。
-_CAP_FN_NAMES = set()
-
-
-def _cap(fn):
-    _CAP_FN_NAMES.add(fn.__name__)
-    return fn
+from tests.support.runtime import (
+    STATE,
+    SKILL_ROOT,
+    cap_run as _cap_run,
+)
+from tests.runner.reporting import (
+    mark_sub as _mark_sub,
+)
 
 def _check_edit_eol(tmp, node, failures, write) -> None:
     """`edit` 的锚点必须按**目标文件的实际换行**归一，且拍平多行要警示（第 24 组）。
@@ -121,9 +92,17 @@ def _check_edit_eol(tmp, node, failures, write) -> None:
     t = _mk("ee_ok.xwl", BASE)
     o = _mk("ee_o5.txt", '"title": "SELFTEST_T"')
     n = _mk("ee_n5.txt", '"title": "BBB"')
-    rc, out = _cli(["edit", t, "--old-file", o, "--new-file", n])
-    if "[warn]" in out:
-        ee.append("普通单行替换不该出现 [warn]（误报）")
+    if not node:
+        _mark_sub(STATE["SUBCHECKS"], "js.edit_singleline", "未完成",
+                  "Node 不可用，普通单行替换 JS 校验与无 [warn] 断言未执行")
+        print("[note] 未执行：普通单行替换 JS 校验（Node 不可用）")
+    else:
+        rc, out = _cli(["edit", t, "--old-file", o, "--new-file", n])
+        if "[warn]" in out:
+            ee.append("普通单行替换不该出现 [warn]（误报）")
+            _mark_sub(STATE["SUBCHECKS"], "js.edit_singleline", "失败", "普通单行替换误报 [warn]")
+        else:
+            _mark_sub(STATE["SUBCHECKS"], "js.edit_singleline", "通过", "普通单行替换 JS 校验无误报")
 
     # 1.9.2 edit_eol_boundary/edit_dry_run_stage/expand_dry_run_stage/expand_output_contract：帮助的阶段边界、EOL 参数面与 expand 成功措辞。
     rc, out = _cli(["edit", "--help"])

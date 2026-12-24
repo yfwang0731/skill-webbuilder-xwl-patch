@@ -2,47 +2,21 @@
 """自检块实现。由 scripts/selftest.py 按稳定块 ID 调度。"""
 from __future__ import annotations
 
-import ast as ast
-import collections
-import contextlib
-import hashlib
-import importlib.util
-import io
-import json
 import os
-import re
-import shlex
-import shutil
-import subprocess
 import sys
-import tempfile
-import time
-import tokenize
-import traceback
-from unittest import mock as _umock
 
-def _load_selftest():
-    here = os.path.dirname(os.path.abspath(__file__))
-    path = os.path.join(os.path.dirname(os.path.dirname(here)), "scripts", "selftest.py")
-    name = "xwl_selftest_runtime"
-    mod = sys.modules.get(name)
-    if mod is None:
-        spec = importlib.util.spec_from_file_location(name, path)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[name] = mod
-        spec.loader.exec_module(mod)
-    return mod
-
-_st = _load_selftest()
-globals().update({k: getattr(_st, k) for k in dir(_st) if not k.startswith("__")})
-
-# 套件自己的 @_cap。导入 selftest 会带入同名装饰器，必须在导入后重新定义。
-_CAP_FN_NAMES = set()
-
-
-def _cap(fn):
-    _CAP_FN_NAMES.add(fn.__name__)
-    return fn
+from tests.support.runtime import (
+    STATE,
+    SKILL_ROOT,
+    cap_run as _cap_run,
+    run as _run,
+)
+from tests.runner.reporting import (
+    mark_sub as _mark_sub,
+)
+from wb_xwl import files as wb_files
+from wb_xwl import folders as wb_folders
+from wb_xwl import js as wb_js
 
 def _check_platform(tmp, node, failures, write) -> None:
     """node_check_many 等价性 + folders 给目录须报错 + 非 UTF-8 控制台 + 跨盘符 relpath（第 19~22 组）"""
@@ -55,7 +29,7 @@ def _check_platform(tmp, node, failures, write) -> None:
     #   ② Node 22 的 `--check` 在 CJS 解析失败时会自动按 **ESM** 重试，因此接受顶层 await；
     #      批量驱动不会 ⇒ 又一处误报。
     # 结论：批量只能用来证明「合法」，报错的必须回 node_check 复核。下面就是守这条。
-    node_bin = xwl.find_node(None)
+    node_bin = wb_js.find_node(None)
     if node_bin:
         cases = [
             ("合法语句", "var a = 1; app.log(a);"),
@@ -67,8 +41,8 @@ def _check_platform(tmp, node, failures, write) -> None:
             ("空串", ""),
         ]
         codes = [c for _n, c in cases]
-        got = xwl.node_check_many(node_bin, codes)
-        want = [xwl.node_check(node_bin, c) for c in codes]
+        got = wb_js.node_check_many(node_bin, codes)
+        want = [wb_js.node_check(node_bin, c) for c in codes]
         diff = [cases[i][0] for i in range(len(cases)) if got[i][0] != want[i][0]]
         if len(got) != len(codes):
             failures.append("node_check_many 返回条数与输入不符：%d vs %d" % (len(got), len(codes)))
@@ -78,15 +52,13 @@ def _check_platform(tmp, node, failures, write) -> None:
             print("[ok]  node_check_many 与逐段 node_check 逐项等价（%d 例，含顶层 return / await 语义差异）"
                   % len(cases))
         # 批量必须真的快：空输入与规模输入都不能退化
-        got2 = xwl.node_check_many(node_bin, [])
+        got2 = wb_js.node_check_many(node_bin, [])
         if got2 != []:
             failures.append("node_check_many 对空输入应返回空列表")
-        if REQUIRE_ALL:
-            _mark_sub(_SUBCHECKS, "js.node_check_many", "通过", "node_check_many 已执行")
+        _mark_sub(STATE["SUBCHECKS"], "js.node_check_many", "通过", "node_check_many 已执行")
     else:
         print("[note] 未找到 node，跳过 node_check_many 等价性断言")
-        if REQUIRE_ALL:
-            _mark_sub(_SUBCHECKS, "js.node_check_many", "未完成", "未找到 node，JS 等价性断言未跑")
+        _mark_sub(STATE["SUBCHECKS"], "js.node_check_many", "未完成", "未找到 node，JS 等价性断言未跑")
 
     # ---- 20. folders：给目录 + --register 必须显式报错（曾是静默无效）----
     # 起因：cmd_folders 在 isdir 分支里**直接忽略** --register，只做只读扫描并以 0 退出 ——
@@ -100,7 +72,7 @@ def _check_platform(tmp, node, failures, write) -> None:
         f.write(rtxt)
     with open(os.path.join(rd, "c.xwl"), "w", encoding="utf-8", newline="") as f:
         f.write('{"hidden":false,"children":[],"roles":{},"title":"t","iconCls":""}')
-    code, out = _run(xwl.cmd_folders, path=rd, register="c.xwl", dry_run=False)
+    code, out = _run(wb_folders.cmd_folders, path=rd, register=True, dry_run=False)
     if code != 2:
         r_fail.append("folders <目录> --register 应返回 2（明确报错），实际 %s" % code)
     if open(rfj, "r", encoding="utf-8", newline="").read() != rtxt:
@@ -164,11 +136,11 @@ def _check_platform(tmp, node, failures, write) -> None:
                           ("登记", dict(path=os.path.join(rd2, "d.xwl"),
                                        register="d.xwl", dry_run=True))):
             try:
-                _run(xwl.cmd_folders, **kw)
+                _run(wb_folders.cmd_folders, **kw)
             except Exception as exc:  # noqa: BLE001
                 rp_fail.append("relpath 抛 ValueError 时 cmd_folders(%s) 跟着崩：%s: %s"
                                % (label, type(exc).__name__, exc))
-        got = xwl.safe_relpath("C:\\a\\b.xwl", "D:\\c")
+        got = wb_files.safe_relpath("C:\\a\\b.xwl", "D:\\c")
         if not (isinstance(got, str) and got):
             rp_fail.append("safe_relpath 兜底未返回可用字符串：%r" % (got,))
     finally:

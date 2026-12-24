@@ -14,6 +14,39 @@
 
 ---
 
+## [2.0.0] - 2026-12-23
+
+模块拆分与命令统一（major）：完成运行时与自测解耦，统一 15 个命令与自测入口的参数规则、互斥校验和错误退出码。外部入口路径 `scripts/xwl.py` 与纯标准库运行方式保持不变。
+
+**破坏性变更与升级迁移**：
+
+- `scripts/xwl.py` 变为薄启动器，内部实现移至同级 `scripts/wb_xwl/` 包且不再从入口转导内部函数。直接 `import xwl` 调用内部函数的 Python 脚本请改为从 `wb_xwl.<module>` 显式导入（启动时缺失 `wb_xwl/__init__.py` 会报安装不完整并返回 `rc=2`）。
+- 全局关闭长选项缩写（`allow_abbrev=False`）。例如 `paths p.xwl --j` 请改为 `paths p.xwl --json`。
+- `check <file> --strict` 已移除（返回 `rc=2` 并提示替代写法），请改为 `check <file> --slot-check error`。
+- `folders <file> --register NAME` 已收紧为无值开关，请改为 `folders <file> --register`。
+- `new OUT --from-json SRC` 与 `--kind`、`--title`、`--roles` 互斥，且 `--force` 拒绝覆盖模板自身；用模板时只传 `--from-json`。
+- `edit` 的 `--expect` 限制为正整数且 `--old-file` 不得为空（`--new-file` 可为空）。
+- `expand --out DEST` 另存仅允许新目标，且不接受 `--backup`（原地覆盖支持 `--backup` 并统一复用 `_rotate_bak`）；`--dry-run --backup` 只展示备份计划而不创建或轮换 `.bak`。
+- `itemids --suggest` 无建议时 `stdout` 仅输出 `[]`，说明文案移至 `stderr`；`--name` 与 `--suggest` 互斥，`--fix` 依赖 `--suggest`，`--dups-only` 仅用于文本分组报告。
+- `params --list-fields` 与页面文件及 `--module-root`/`--upstream`/`--strict` 互斥；显式指定的 `--controls` 不可读时返回 `rc=2`（不再静默回退返回 0）。
+- `schema` 中具体类型、`--list`、`--tree` 三选一互斥；`--skeleton` 和 `--observed` 仅用于具体类型。
+- `patch --ops` 与 `new --from-json` 读取时拒绝重复 JSON 键（`rc=2` 并指出文件及重复键名；`--ops` 同时支持数组和单个操作对象）；`create` 字段仅接受布尔值。
+- 开发自测移除 `--profile` 与 `--write-baselines`：完整门禁改为 `python scripts/selftest.py --require-all`，基线维护改为独立脚本 `python tests/write_baselines.py`（加 `--write` 才实际写入）。`--list-blocks`/`--only`/`--fast` 互斥，`--jobs` 限正整数，人工 `--only BLOCK --result FILE` 仅额外导出 JSON 而不再改变基线检查与退出码（内部 worker 走隐藏 `--worker` 标记）。
+
+**主要内部整理**：
+
+- `scripts/wb_xwl/` 按职责拆为 21 个功能模块（加 `__init__.py` 共 22 个 `.py` 文件：`cli`/`options`/`files`/`codec`/`tree`/`controls`/`js`/`style`/`slots`/`itemids`/`check`/`writing`/`patch`/`editing`/`folders`/`diffguard`/`sqlrefs`/`inspect_fields`/`beforeload`/`requests_xwl`/`params`），`cli.py` 在分发阶段按需懒加载命令模块，并把 `params.py` 的 `cmd_params` 拆为独立职责函数。
+- `scripts/xwl.py` 保留 `BrokenPipeError` 保护（下游提前关闭管道时按 `0` 退出），选中命令子模块缺失时报安装不完整并返回 `rc=2`（不回退外部副本）。
+- 开发自测拆出 `tests/runner/`（`blocks.py`/`reporting.py`/`execution.py`）、`tests/support/`（`runtime.py`/`guards.py`/`fixtures.py`）与 `tests/selftest_suites/docs_suite.py`，全部 12 个既有套件去除反向加载与 `globals()` 复制，文档守卫与 `@_cap` 改为纯静态扫描。
+- `tests/task_acceptance_fixtures/sample-task-data/` 新增可跟踪脱敏夹具 JSON，`contract_validator.py` 改从真实 `build_parser()` 与显式 `BLOCK_IDS` 读权威集合，空集合/缺件显式判红。
+
+**回归修复**：
+
+- `release/scripts/release.py` 收紧无 Git 依赖正则，不再仅凭 `$rc -eq 1` 误跳过普通退出码断言。
+- `tools/testing/injection/injection-cases/b1-baseline-off-verbatim.json` 改用 `{WS}`/`{REPO}` 占位符，由 `inject_runner.py` 指向当前工作区比较器与被注入副本。
+
+---
+
 ## [1.12.1] - 2026-12-23
 
 写前可读性门禁默认收紧（patch）：`patch` 与 `new` 的 `--style-check` 默认由 `warn` 改为 `error`，净新增可读性违规在写盘前拒绝（`rc=1`、目标与 `.bak` 不动）；`edit` 保持默认 `warn`，`check` 保持按需启用且不计入十项。

@@ -32,7 +32,7 @@
 
 **红线 · 判据先于产出（2026 立）**：⛔ **改产出前，必须先有一条会失败的判据**。顺序固定为「先写可失败判据 → 注入证明它确实会红（阴性对照）→ 再改产出 → 判据转绿（阳性对照）」。**没有可失败判据就直接改产出** ⇒ 改动无法被证明"真的修好了"，也无法在回归时被守住；这种改动一律不视为完成。判据要能被 `check` 复算（见 [workflow-notes-guards.md](workflow-notes-guards.md) §二）。
 
-基线文件只通过 `python "$SKILL_ROOT/scripts/selftest.py" --write-baselines` 显式更新（`SKILL_ROOT`＝源码树根；PowerShell 用 `$env:SKILL_ROOT`）。该入口一次写入自检块名与文档守卫块计数；正常自检只读取并比对基线，不自动改基线。目录完整性登记固定为现有 7 份，新增目录文件须先按结构判据确认登记或豁免。
+基线文件只通过 `python "$SKILL_ROOT/tests/write_baselines.py" --write` 显式更新（不带 `--write` 时仅报告差异；`SKILL_ROOT`＝源码树根；PowerShell 用 `$env:SKILL_ROOT`）。该入口一次写入自检块名与文档守卫块计数；正常自检只读取并比对基线，不自动改基线。目录完整性登记固定为现有 7 份，新增目录文件须先按结构判据确认登记或豁免。
 
 ## 六、豁免面登记（守卫「跳过」面一览）
 
@@ -93,7 +93,7 @@
 
 普通档缺 Git 时，依赖 `git ls-files` 的守卫按失败处理并返回 `rc=1`；显式 `--allow-nogit` 才降级为 `[note]`，降级不计入通过。`--require-all` 与 `--allow-nogit` 互斥；必需范围内缺 Git 记为“未完成”，门禁返回 `rc=2`。
 
-启用 `--require-all --profile package|development` 时，缺少 `node` 使依赖真实 JS 执行的子检查记为“未完成”，门禁因此返回 `rc=2`。普通档缺少 `node` 时这些检查只打印未执行说明，退出码仍只由其他断言失败决定。
+启用 `--require-all` 时，缺少 `node` 使依赖真实 JS 执行的子检查记为“未完成”，门禁因此返回 `rc=2`。普通档缺少 `node` 时这些检查只打印未执行说明，退出码仍只由其他断言失败决定。
 
 输出行首标记固定为 `[ok]` / `[FAIL]` / `[warn]` / `[note]`。`[warn]` 不阻塞；`[note]` 只说明跳过、降级或补充信息。`check`、`sqlrefs`、`diffguard` 另有 `-> OK` / `-> FAIL` 等逐文件结论，判脚本成败仍以退出码为准。
 

@@ -2,47 +2,16 @@
 """自检块实现。由 scripts/selftest.py 按稳定块 ID 调度。"""
 from __future__ import annotations
 
-import ast as ast
-import collections
-import contextlib
-import hashlib
-import importlib.util
-import io
 import json
 import os
-import re
-import shlex
-import shutil
-import subprocess
 import sys
-import tempfile
-import time
-import tokenize
-import traceback
-from unittest import mock as _umock
 
-def _load_selftest():
-    here = os.path.dirname(os.path.abspath(__file__))
-    path = os.path.join(os.path.dirname(os.path.dirname(here)), "scripts", "selftest.py")
-    name = "xwl_selftest_runtime"
-    mod = sys.modules.get(name)
-    if mod is None:
-        spec = importlib.util.spec_from_file_location(name, path)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[name] = mod
-        spec.loader.exec_module(mod)
-    return mod
-
-_st = _load_selftest()
-globals().update({k: getattr(_st, k) for k in dir(_st) if not k.startswith("__")})
-
-# 套件自己的 @_cap。导入 selftest 会带入同名装饰器，必须在导入后重新定义。
-_CAP_FN_NAMES = set()
-
-
-def _cap(fn):
-    _CAP_FN_NAMES.add(fn.__name__)
-    return fn
+from tests.support.runtime import (
+    SKILL_ROOT,
+    cap_run as _cap_run,
+)
+from wb_xwl import codec as wb_codec
+from wb_xwl import files as wb_files
 
 def _check_eol_and_guards(tmp, node, failures, write) -> None:
     """换行形态 × 校验收尾 × 静默回退（第 25 组）。
@@ -135,7 +104,7 @@ def _check_eol_and_guards(tmp, node, failures, write) -> None:
             ge.append("%s 用 --indent 4 时没有 [warn]（会静默产出与设计器不一致的排版）" % cmd[0])
 
     # ⑤ 无换行的单行源：要说明「auto 回退 LF」与「整份展开」
-    obj = xwl.parse_xwl(_body(BS, "\r\n"))
+    obj = wb_codec.parse_xwl(_body(BS, "\r\n"))
     compact = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
     if "\n" in compact:
         raise AssertionError("样本不是单行")
@@ -161,7 +130,7 @@ def _check_eol_and_guards(tmp, node, failures, write) -> None:
         if b"\\ud800" not in raw:
             ge.append("孤立代理项没有按 \\uXXXX 转义落盘")
         try:
-            got = xwl.parse_xwl(raw.decode("utf-8"))["title"]
+            got = wb_codec.parse_xwl(raw.decode("utf-8"))["title"]
         except Exception as exc:  # noqa: BLE001
             ge.append("转义后的文件读不回原对象：%s" % exc)
         else:
@@ -169,7 +138,7 @@ def _check_eol_and_guards(tmp, node, failures, write) -> None:
                 ge.append("转义后语义不等价：%r" % got)
     # `_byte_len` 本身也不该抛
     try:
-        if xwl._byte_len("\ud800") <= 0:      # noqa: SLF001
+        if wb_files._byte_len("\ud800") <= 0:      # noqa: SLF001
             ge.append("_byte_len 对孤立代理项返回了非正数")
     except Exception as exc:  # noqa: BLE001
         ge.append("_byte_len 对孤立代理项抛了 %s" % type(exc).__name__)

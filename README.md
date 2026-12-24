@@ -9,8 +9,9 @@
 
 | 位置 | 是什么 |
 |---|---|
-| [`webbuilder-xwl-patch/`](webbuilder-xwl-patch/) | **技能本体（也是安装目录）**：入口 [`SKILL.md`](webbuilder-xwl-patch/SKILL.md)、使用者文档 [`README.md`](webbuilder-xwl-patch/README.md)、`references/`、`examples/`、`scripts/xwl.py` |
-| [`scripts/selftest.py`](scripts/selftest.py) | **开发自测入口**（只在源码树里跑；安装副本不含它） |
+| [`webbuilder-xwl-patch/`](webbuilder-xwl-patch/) | **技能本体（也是安装目录）**：入口 [`SKILL.md`](webbuilder-xwl-patch/SKILL.md)、使用者文档 [`README.md`](webbuilder-xwl-patch/README.md)、`references/`、`examples/`、`scripts/xwl.py`、`scripts/wb_xwl/` |
+| [`scripts/selftest.py`](scripts/selftest.py) | **开发自测入口**（运行器在 `tests/runner/`，共享助手在 `tests/support/`，只在源码树里跑） |
+| [`tests/write_baselines.py`](tests/write_baselines.py) | 自检基线维护入口（默认只看差异，`--write` 显式更新 `tests/baseline.json`） |
 | [`contracts/registry.json`](contracts/registry.json) | **契约登记表**：派生值绑定（ID → 派生函数＋序类型，不存值）与数据契约，由自测判据校验（源码树侧，不进包） |
 | [`tests/baseline.json`](tests/baseline.json) | 自检基线（块名等） |
 | [`.github/workflows/selftest.yml`](.github/workflows/selftest.yml) | CI：自测 ＋ 安装布局校验 |
@@ -19,8 +20,11 @@
 ## 最小用法
 
 ```bash
-# 开发自测（在仓库根执行；源码树没有 .git 时加 --allow-nogit）
-python scripts/selftest.py
+# 开发自测（在 Git 源码仓根执行）
+python scripts/selftest.py --require-all
+
+# 无 .git 时单独降级运行（跳过需 git 清单的守卫；与 --require-all 互斥，不得组合）
+python scripts/selftest.py --allow-nogit
 
 # 技能的命令行入口
 python webbuilder-xwl-patch/scripts/xwl.py --help

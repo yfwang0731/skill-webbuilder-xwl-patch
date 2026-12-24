@@ -2,47 +2,23 @@
 """自检块实现。由 scripts/selftest.py 按稳定块 ID 调度。"""
 from __future__ import annotations
 
-import ast as ast
-import collections
+import argparse
 import contextlib
-import hashlib
-import importlib.util
 import io
-import json
 import os
-import re
-import shlex
 import shutil
-import subprocess
 import sys
-import tempfile
-import time
-import tokenize
-import traceback
-from unittest import mock as _umock
 
-def _load_selftest():
-    here = os.path.dirname(os.path.abspath(__file__))
-    path = os.path.join(os.path.dirname(os.path.dirname(here)), "scripts", "selftest.py")
-    name = "xwl_selftest_runtime"
-    mod = sys.modules.get(name)
-    if mod is None:
-        spec = importlib.util.spec_from_file_location(name, path)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[name] = mod
-        spec.loader.exec_module(mod)
-    return mod
-
-_st = _load_selftest()
-globals().update({k: getattr(_st, k) for k in dir(_st) if not k.startswith("__")})
-
-# 套件自己的 @_cap。导入 selftest 会带入同名装饰器，必须在导入后重新定义。
-_CAP_FN_NAMES = set()
-
-
-def _cap(fn):
-    _CAP_FN_NAMES.add(fn.__name__)
-    return fn
+from tests.support.runtime import (
+    STATE,
+    SKILL_ROOT,
+    cap_run as _cap_run,
+    win_path as _win_path,
+)
+from tests.runner.reporting import (
+    mark_sub as _mark_sub,
+)
+from wb_xwl import diffguard as wb_diffguard
 
 def _check_diffguard(tmp, node, failures, write) -> None:
     """`diffguard` 相对 git 基线检测「多行被压平」（第 26 组）。
@@ -75,7 +51,7 @@ def _check_diffguard(tmp, node, failures, write) -> None:
     dg: list[str] = []
     import time as _time       # 本块专用：量"是否按时返回"（模块头无 time，就近引入）
     _t0 = _time.monotonic()
-    _to = xwl._cap_run([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.001)
+    _to = wb_diffguard._cap_run([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.001)
     _el = _time.monotonic() - _t0
     if not _to.timed_out:
         dg.append("超时降级：1ms 阈值下 `_cap_run` 没标 `timed_out`（退化成无界等待 ⇒ 会挂死）")
@@ -90,7 +66,7 @@ def _check_diffguard(tmp, node, failures, write) -> None:
     #      钉"必须超时"＝**断言一个竞态**：档 2 在 ubuntu 上 5 个 job 全红就是它（本机 Windows 全绿）。
     #      ⇒ 只要 `why` 落在闭集里且**不是 None**，就说明"没比成"被**显式说出来了**，这正是本臂要保的。
     #      "拆掉 timeout 会不会漏"由上面 `_cap_run` 那两条钉住（同一机制、且完全确定性）。
-    _bres, _bwhy, _bdone = xwl._git_show_batch("HEAD", ["dg.xwl"], repo, timeout=0.001)
+    _bres, _bwhy, _bdone = wb_diffguard._git_show_batch("HEAD", ["dg.xwl"], repo, timeout=0.001)
     if _bwhy is None:
         dg.append("超时降级：`_git_show_batch` 在 1ms 阈值下没给 `why`（超时被当成「正常取到」⇒ "
                   "diffguard 会把「没比成」读成「没改动」）")
@@ -131,6 +107,12 @@ def _check_diffguard(tmp, node, failures, write) -> None:
     # ⭐ `_git` 的超时**显式收口**（起因：本批给 `_git` 加了 `timeout=120` 后，超时 ⇒ `returncode`
     #   为 `None`，会被下面那条 `!= 0` 判**误读成「无法建立仓库」**并**静默跳过 ⇒ 整块判绿**）。
     #   ⇒ 建库三步（`init`/`add`/`commit`）任一 `timed_out` ⇒ **显式判红**（与「无法建立仓库」区分开）。
+    if shutil.which("git") is None:
+        print("[note] 未找到 git，跳过 diffguard 断言")
+        _mark_sub(STATE["SUBCHECKS"], "repo", "未完成", "未找到 git，压平断言未跑")
+        if dg:
+            failures.extend(dg)
+        return
     _g_init = _git("init", "-q")
     _mk("dg.xwl", SRC)                          # 新文件 ⇒ 首次入库仍须 `git add`
     _g_add = _git("add", "-A")
@@ -147,14 +129,12 @@ def _check_diffguard(tmp, node, failures, write) -> None:
         # ⚠️ 这条 `return` 是"整块跳过"的**出口**：⑩ 超时臂不依赖仓库，它的结论必须在这里带走，
         #   否则"建库失败 ＋ 超时判据真的坏了"会表现成一句无害的 [note]（静默降级）。
         # 门禁两档都把建仓失败当未完成，不得改成不适用。普通档仍只留 note，不因此改退出码。
-        if REQUIRE_ALL:
-            _mark_sub(_SUBCHECKS, "repo", "未完成", "临时 git 仓库建立失败，压平断言未跑")
+        _mark_sub(STATE["SUBCHECKS"], "repo", "未完成", "临时 git 仓库建立失败，压平断言未跑")
         if dg:
             failures.extend(dg)
         return
     BASE = SRC                                  # dg.xwl 的当前基线（= 最近一次提交的内容）
-    if REQUIRE_ALL:
-        _mark_sub(_SUBCHECKS, "repo", "通过", "临时仓库已建立，压平断言继续执行")
+    _mark_sub(STATE["SUBCHECKS"], "repo", "通过", "临时仓库已建立，压平断言继续执行")
 
     # `dg` 已在函数开头初始化（⑩ 超时臂先跑）—— ⛔ 别在这里再 `dg = []`，那会把 ⑩ 的结论清掉。
 
@@ -518,17 +498,17 @@ def _check_diffguard(tmp, node, failures, write) -> None:
     def _dg_inproc(strict, cap=None):
         """进程内跑 `cmd_diffguard`（cwd=夹具仓库）；`cap` 给数字时把两档预算上限临时压到该值。"""
         ns = argparse.Namespace(targets=["dg.xwl"], rev="HEAD", strict=strict)
-        _old_caps = (xwl._SIM_MAX_CMP, xwl._SIM_MAX_GATE)
+        _old_caps = (wb_diffguard._SIM_MAX_CMP, wb_diffguard._SIM_MAX_GATE)
         _cwd = os.getcwd()
         _buf = io.StringIO()
         try:
             if cap is not None:
-                xwl._SIM_MAX_CMP = xwl._SIM_MAX_GATE = cap
+                wb_diffguard._SIM_MAX_CMP = wb_diffguard._SIM_MAX_GATE = cap
             os.chdir(repo)
             with contextlib.redirect_stdout(_buf):
-                _r = xwl.cmd_diffguard(ns)
+                _r = wb_diffguard.cmd_diffguard(ns)
         finally:
-            xwl._SIM_MAX_CMP, xwl._SIM_MAX_GATE = _old_caps
+            wb_diffguard._SIM_MAX_CMP, wb_diffguard._SIM_MAX_GATE = _old_caps
             os.chdir(_cwd)
         return _r, _buf.getvalue()
 

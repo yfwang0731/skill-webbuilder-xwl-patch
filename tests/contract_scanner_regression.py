@@ -4,14 +4,14 @@
 
 证明（B 组双向回归）：
   A. 旧守卫现存负例集：把旧 docs.claims.declared_counts_match 逐句式字面量改错（FAQ 25→24、清单 30→29），
-     跑**整块** `--require-all --profile package`，须 rc≠0。
+     跑**整块** `--require-all`，须 rc≠0。
   B. 新写法/未绑定注入集：改到与重算不符的「新写法」声明（SKILL FAQ 25→99）、
      或注入「未登记/未绑定」的声明形状（加粗 `**99 项**清单`），
-     跑**整块** `--require-all --profile package`，须 rc≠0。
+     跑**整块** `--require-all`，须 rc≠0。
   C. 干净基线：不改任何东西，整块须 rc=0（证明不是恒红）。
 
-「整块」= 在完整临时副本上以子进程跑 `selftest.py --require-all --profile package`
-（profile=package 把契约扫描/校验档并入必需范围；见 selftest `_contract_scan_fails`）。
+「整块」= 在完整临时副本上以子进程跑 `selftest.py --require-all`
+（必需范围包含契约扫描/校验档；见 selftest `_contract_scan_fails`）。
 rc=0 表示所有用例「干净绿 + 注入红」成立；任一不成立即 rc=1。
 """
 import io
@@ -43,13 +43,13 @@ def copy_tree(dst):
 
 
 def run_requireall(tmp):
-    """在 tmp 副本上跑整块 --require-all --profile package，返回 rc。"""
+    """在 tmp 副本上跑整块 --require-all，返回 rc。"""
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
     env["XWL_SKILL_ROOT"] = os.path.join(tmp, "skill", "webbuilder-xwl-patch")
     r = subprocess.run(
         [sys.executable, os.path.join(tmp, "skill", "scripts", "selftest.py"),
-         "--require-all", "--profile", "package"],
+         "--require-all"],
         cwd=tmp, env=env, capture_output=True, text=True, encoding="utf-8",
         errors="replace")
     return r.returncode, r.stdout
@@ -73,22 +73,22 @@ def case(name):
     return deco
 
 
-@case("A. 旧负例-改 FAQ 条数(25->24)")
+@case("A. 旧负例-改 FAQ 条数(26->25)")
 def _(root):
     _edit(os.path.join(root, "skill/webbuilder-xwl-patch/references/faq.md"),
-          "**25 条按四组归类**", "**24 条按四组归类**")
+          "**26 条按四组归类**", "**25 条按四组归类**")
 
 
-@case("A. 旧负例-改清单项数(30->29)")
+@case("A. 旧负例-改清单项数(42->41)")
 def _(root):
     _edit(os.path.join(root, "skill/webbuilder-xwl-patch/SKILL.md"),
-          "**30 项**清单", "**29 项**清单")
+          "**42 项**清单", "**41 项**清单")
 
 
-@case("B. 新写法-改 SKILL FAQ 高频问题条数(25->99)")
+@case("B. 新写法-改 SKILL FAQ 高频问题条数(26->99)")
 def _(root):
     _edit(os.path.join(root, "skill/webbuilder-xwl-patch/SKILL.md"),
-          "**25 条**高频问题", "**99 条**高频问题")
+          "**26 条**高频问题", "**99 条**高频问题")
 
 
 @case("B. 未绑定-改子命令声明数(15->16)")
@@ -150,7 +150,9 @@ def _(root):
 def _(root):
     p = os.path.join(root, "skill/webbuilder-xwl-patch/SKILL.md")
     t = io.open(p, encoding="utf-8", newline="").read()
-    t += "\n" + ("填充测试行用来顶穿篇幅硬上限。\n" * 500)
+    pad = "填充测试行用来顶穿篇幅硬上限。\n"
+    need = max(500, (33000 - len(t)) // len(pad) + 1)
+    t += "\n" + (pad * need)
     io.open(p, "w", encoding="utf-8", newline="\n").write(t)
 
 

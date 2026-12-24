@@ -2,47 +2,35 @@
 """自检块实现。由 scripts/selftest.py 按稳定块 ID 调度。"""
 from __future__ import annotations
 
-import ast as ast
-import collections
 import contextlib
-import hashlib
-import importlib.util
 import io
 import json
 import os
-import re
-import shlex
-import shutil
-import subprocess
 import sys
-import tempfile
-import time
-import tokenize
-import traceback
 from unittest import mock as _umock
 
-def _load_selftest():
-    here = os.path.dirname(os.path.abspath(__file__))
-    path = os.path.join(os.path.dirname(os.path.dirname(here)), "scripts", "selftest.py")
-    name = "xwl_selftest_runtime"
-    mod = sys.modules.get(name)
-    if mod is None:
-        spec = importlib.util.spec_from_file_location(name, path)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[name] = mod
-        spec.loader.exec_module(mod)
-    return mod
-
-_st = _load_selftest()
-globals().update({k: getattr(_st, k) for k in dir(_st) if not k.startswith("__")})
-
-# 套件自己的 @_cap。导入 selftest 会带入同名装饰器，必须在导入后重新定义。
-_CAP_FN_NAMES = set()
-
-
-def _cap(fn):
-    _CAP_FN_NAMES.add(fn.__name__)
-    return fn
+from tests.support.runtime import (
+    STATE,
+    CRLF,
+    SKILL_ROOT,
+    VALID,
+    cap_run as _cap_run,
+    gate_note as _gate_note,
+)
+from tests.runner.reporting import (
+    mark_sub as _mark_sub,
+)
+from tests.support.guards import (
+    cap as _cap,
+)
+from wb_xwl import check as wb_check
+from wb_xwl import cli as wb_cli
+from wb_xwl import codec as wb_codec
+from wb_xwl import diffguard as wb_diffguard
+from wb_xwl import files as wb_files
+from wb_xwl import inspect_fields as wb_inspect_fields
+from wb_xwl import js as wb_js
+from wb_xwl import patch as wb_patch
 
 def _check_write_failures(tmp, node, failures, write) -> None:
     """写盘失败必须给可读 [FAIL] + 退出码 2，不得冒 Python traceback（第 23 组）。
@@ -105,7 +93,6 @@ def _check_write_failures(tmp, node, failures, write) -> None:
     failures.extend(_check_event_export_write_sequence(tmp, write))
     _check_write_gate(tmp, node, failures, write)
 
-
 def _check_event_export_write_sequence(tmp, write):
     """events_write_sequence：events 只在成功落盘后宣称覆盖，失败时旧字节不变。"""
     fail = []
@@ -119,7 +106,7 @@ def _check_event_export_write_sequence(tmp, write):
         }],
     }
     with open(page, "w", encoding="utf-8", newline="") as fh:
-        fh.write(xwl.dumps_designer(obj, 1, CRLF))
+        fh.write(wb_codec.dumps_designer(obj, 1, CRLF))
     outdir = os.path.join(tmp, "events_out")
     os.makedirs(outdir, exist_ok=True)
     target = os.path.join(outdir, "event_1_click.js")
@@ -128,10 +115,10 @@ def _check_event_export_write_sequence(tmp, write):
     before = open(target, "rb").read()
     out = io.StringIO()
     err = io.StringIO()
-    with _umock.patch.object(xwl, "write_text",
-                             side_effect=xwl.XwlWriteError("injected write failure")):
+    with _umock.patch.object(wb_inspect_fields, "write_text",
+                             side_effect=wb_files.XwlWriteError("injected write failure")):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = xwl.main(["events", page, "--outdir", outdir])
+            rc = wb_cli.main(["events", page, "--outdir", outdir])
     text = out.getvalue() + err.getvalue()
     if rc != 2:
         fail.append("events_write_sequence events 写失败应 rc=2，实得 %r：%s" % (rc, text))
@@ -144,7 +131,7 @@ def _check_event_export_write_sequence(tmp, write):
     out = io.StringIO()
     err = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        rc = xwl.main(["events", page, "--outdir", outdir])
+        rc = wb_cli.main(["events", page, "--outdir", outdir])
     text = out.getvalue() + err.getvalue()
     if rc != 0 or "已存在、已覆盖" not in text or "已导出" not in text:
         fail.append("events_write_sequence events 成功覆盖后才应输出覆盖与导出完成，rc=%r：%s"
@@ -155,7 +142,6 @@ def _check_event_export_write_sequence(tmp, write):
     print("[ok]  events_write_sequence events 覆盖提示时序：写入失败无成功字样且旧字节不变，"
           "写入成功后才报已覆盖/已导出")
     return []
-
 
 _JS_GATED_WRITE = ("new_bad_event", "existing_bad_event_unrelated_write", "dry_run_bad_event", "existing_backup_preserved", "unparseable_source_bad_event", "identity_with_slash", "identity_with_dot", "whitespace_only_bad_event", "eol_only_existing_error", "add_second_bad_event",
                    "root_existing_bad_event", "root_new_bad_event", "edit_valid_to_bad_event", "object_literal_event_accepted", "bare_function_rejected")
@@ -177,7 +163,7 @@ def _check_write_gate(tmp, node, failures, write) -> None:
     import math as _math
     import subprocess as _sp
     print("[23b] 写前门禁 / 非有限值 / ops 类型")
-    node = node or xwl.find_node()
+    node = node or wb_js.find_node()
     xwl_py = os.path.join(SKILL_ROOT, "scripts", "xwl.py")
     bad: list[str] = []
 
@@ -205,7 +191,7 @@ def _check_write_gate(tmp, node, failures, write) -> None:
                                 "events": events, "children": []}]
         if root_events is not None:
             obj["events"] = root_events
-        return xwl.dumps_designer(obj)
+        return wb_codec.dumps_designer(obj)
 
     def _need(cond, msg):
         if not cond:
@@ -213,8 +199,7 @@ def _check_write_gate(tmp, node, failures, write) -> None:
 
     if not node:
         print("[note] 未执行：Node 不可用，依赖真 node 的写前抽查跳过")
-        if REQUIRE_ALL:
-            _mark_sub(_SUBCHECKS, "js.write_gate", "未完成", "Node 不可用，写前 JS 门禁未跑")
+        _mark_sub(STATE["SUBCHECKS"], "js.write_gate", "未完成", "Node 不可用，写前 JS 门禁未跑")
 
     p = write("wg_g1.xwl", _page({"click": "void 0;"}))
     before = _bytes(p)
@@ -292,14 +277,14 @@ def _check_write_gate(tmp, node, failures, write) -> None:
         {"a/b": {"events": {"click": "void 0;"}}},
         {"a": {"b": {"events": {"click": "void 0;"}}}},
     ]}
-    p = write("wg_g12.xwl", xwl.dumps_designer(src12))
+    p = write("wg_g12.xwl", wb_codec.dumps_designer(src12))
     before = _bytes(p)
     rc, out = _cli(["patch", p, "--ops", _ops("wg_g12.json", [
         {"op": "set", "path": ["children", 0, "a/b", "events", "click"], "value": "function("}])])
     if node:
         _need(rc == 1 and _bytes(p) == before and "children[0].a/b#click" in out
               and "children[1].a.b#click" not in out, "同渲染两个身份未分开 rc=%s" % rc)
-    p = write("wg_g12b.xwl", xwl.dumps_designer(src12))
+    p = write("wg_g12b.xwl", wb_codec.dumps_designer(src12))
     before = _bytes(p)
     rc, out = _cli(["patch", p, "--ops", _ops("wg_g12b.json", [
         {"op": "set", "path": ["children", 1, "a", "b", "events", "click"], "value": "function("}])])
@@ -362,16 +347,16 @@ def _check_write_gate(tmp, node, failures, write) -> None:
     _need(rc == 2 and _bytes(p) == before and "未能执行" in out and "既有" not in out,
           "非 node 可执行未按调用失败拒写 rc=%s" % rc)
 
-    real_cap = xwl._cap_run
+    real_cap = wb_diffguard._cap_run
 
     def _boom(*a, **k):
         raise _sp.TimeoutExpired(a[0] if a else "node", 60)
 
-    xwl._cap_run = _boom
+    wb_diffguard._cap_run = _boom
     try:
-        v = xwl._js_verdict(sys.executable, "void 0;")
+        v = wb_js._js_verdict(sys.executable, "void 0;")
     finally:
-        xwl._cap_run = real_cap
+        wb_diffguard._cap_run = real_cap
     _need(isinstance(v, str) and v.startswith("error:"), "超时未归入调用失败：%r" % (v,))
 
     p = write("wg_g19a.xwl", _page())
@@ -394,25 +379,25 @@ def _check_write_gate(tmp, node, failures, write) -> None:
     with open(p + ".bak", "wb") as fh:
         fh.write(b"OLD")
     before_names = set(os.listdir(sub))
-    real_stamp = xwl._bak_stamp
-    xwl._bak_stamp = lambda: "20261103-110000"
+    real_stamp = wb_files._bak_stamp
+    wb_files._bak_stamp = lambda: "20261103-110000"
     buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
-            rc1 = xwl.cmd_patch(type("NS", (), {
+            rc1 = wb_patch.cmd_patch(type("NS", (), {
                 "file": p, "ops": _ops("wg_rot1.json", [
                     {"op": "set", "path": ["title"], "value": "one"}]),
                 "eol": "auto", "indent": 1, "dry_run": False, "backup": True,
                 "node": None, "no_js": True, "allow_new_key": False,
             })())
-            rc2 = xwl.cmd_patch(type("NS", (), {
+            rc2 = wb_patch.cmd_patch(type("NS", (), {
                 "file": p, "ops": _ops("wg_rot2.json", [
                     {"op": "set", "path": ["title"], "value": "two"}]),
                 "eol": "auto", "indent": 1, "dry_run": False, "backup": True,
                 "node": None, "no_js": True, "allow_new_key": False,
             })())
     finally:
-        xwl._bak_stamp = real_stamp
+        wb_files._bak_stamp = real_stamp
     after = set(os.listdir(sub))
     added = after - before_names
     stamps = sorted(added)
@@ -429,7 +414,7 @@ def _check_write_gate(tmp, node, failures, write) -> None:
         _need(rc == 0 and b"kept" in _bytes(p), "对象字面量事件被门禁拒写 rc=%s" % rc)
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            crc = xwl.cmd_check(type("NS", (), {
+            crc = wb_check.cmd_check(type("NS", (), {
                 "files": [p], "node": node, "no_js": False, "no_itemid": True,
                 "checks": {6},
             })())
@@ -442,7 +427,7 @@ def _check_write_gate(tmp, node, failures, write) -> None:
         "a.b": {"events": {"click": "void 0;"}},
         "a": {"b": {"events": {"click": "void 0;"}}},
     }
-    p = write("wg_clash.xwl", xwl.dumps_designer(clash_page))
+    p = write("wg_clash.xwl", wb_codec.dumps_designer(clash_page))
     rc, out = _cli(["patch", p, "--ops", _ops("wg_clash.json", [
         {"op": "set", "path": ["title"], "value": "z"}])])
     # 撞名是身份渲染冲突，与执行器无关 ⇒ 断言不设 node 门控（无 node 时也照样要打这条 note）。
@@ -450,7 +435,7 @@ def _check_write_gate(tmp, node, failures, write) -> None:
           "撞名提示未出现在真写盘输出里 rc=%s" % rc)
     # 同一份夹具换成「执行器不存在」再跑：只覆盖有 node 机器的话，正常路径绿并不能证明
     #   这条提示不依赖执行器 —— 把 node 指到不存在的路径，它仍必须打出来。
-    p = write("wg_clash2.xwl", xwl.dumps_designer(clash_page))
+    p = write("wg_clash2.xwl", wb_codec.dumps_designer(clash_page))
     _nrc, _nout = _cli(["patch", p, "--node", os.path.join(tmp, "no-such-node.exe"),
                         "--ops", _ops("wg_clash2.json", [
                             {"op": "set", "path": ["title"], "value": "z"}])])
@@ -483,32 +468,35 @@ def _check_write_gate(tmp, node, failures, write) -> None:
             return _Syn()
         raise _sp.TimeoutExpired(cmd, 60)
 
-    xwl._cap_run = _two
+    wb_diffguard._cap_run = _two
     try:
-        v = xwl._js_verdict(sys.executable, lit)
+        v = wb_js._js_verdict(sys.executable, lit)
     finally:
-        xwl._cap_run = real_cap
+        wb_diffguard._cap_run = real_cap
     _need(isinstance(v, str) and v.startswith("error:"),
           "对象字面量复验超时未归入调用失败：%r" % (v,))
 
     p = write("wg_g21.xwl", _page())
     before = _bytes(p)
-    real_w = xwl.write_text
+    real_w = wb_files.write_text
+    real_pw = wb_patch.write_text
 
     def _wboom(path, text):
-        raise xwl.XwlWriteError("injected")
+        raise wb_files.XwlWriteError("injected")
 
-    xwl.write_text = _wboom
+    wb_files.write_text = _wboom
+    wb_patch.write_text = _wboom
     buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
-            rc = xwl.cmd_patch(type("NS", (), {
+            rc = wb_patch.cmd_patch(type("NS", (), {
                 "file": p, "ops": _ops("wg_g21.json", [{"op": "set", "path": ["title"], "value": "z"}]),
                 "eol": "auto", "indent": 1, "dry_run": False, "backup": False,
                 "node": None, "no_js": True, "allow_new_key": False,
             })())
     finally:
-        xwl.write_text = real_w
+        wb_files.write_text = real_w
+        wb_patch.write_text = real_pw
     text = buf.getvalue()
     _need(rc == 2 and _bytes(p) == before and "已直接写盘" not in text and "未使用 --backup" in text
           and "写盘失败" in text, "写盘异常未在命令内接住 rc=%s" % rc)
@@ -553,8 +541,8 @@ def _check_write_gate(tmp, node, failures, write) -> None:
     if not node:
         print("[note] 未执行 %d 条写前门禁断言（Node 不可用）：%s"
               % (len(_JS_GATED_WRITE), "、".join(_JS_GATED_WRITE)))
-    elif REQUIRE_ALL:
-        _mark_sub(_SUBCHECKS, "js.write_gate", "通过", "写前 JS 门禁已执行")
+    else:
+        _mark_sub(STATE["SUBCHECKS"], "js.write_gate", "通过", "写前 JS 门禁已执行")
     _check_write_gate_rest(tmp, node, failures, write, _cli, _ops, _bytes, _page, xwl_py)
 
 @_cap
@@ -574,36 +562,36 @@ def _check_write_gate_rest(tmp, node, failures, write, _cli, _ops, _bytes, _page
         {"op": "set", "path": ["fresh"], "value": "v", "create": True}])])
     _need(rc == 0, "合法整数下标与 create 真值 rc=%s" % rc)
 
-    p = write("wg_o7.xwl", xwl.dumps_designer({"a": {"b": {"c": 1}}}))
+    p = write("wg_o7.xwl", wb_codec.dumps_designer({"a": {"b": {"c": 1}}}))
     before = _bytes(p)
     rc, out = _cli(["patch", p, "--ops", _ops("wg_o7.json", [
         {"op": "set", "path": "abc", "value": 2}])])
     _need(rc == 2 and _bytes(p) == before, "path 是字符串 rc=%s" % rc)
 
-    p = write("wg_o8.xwl", xwl.dumps_designer(body))
+    p = write("wg_o8.xwl", wb_codec.dumps_designer(body))
     before = _bytes(p)
     rc, out = _cli(["patch", p, "--ops", _ops("wg_o8.json", [
         {"op": "set", "path": ["children", True, "configs", "text"], "value": "z"}])])
     _need(rc == 2 and _bytes(p) == before, "path 段是布尔 rc=%s" % rc)
 
-    p = write("wg_o9.xwl", xwl.dumps_designer(body))
+    p = write("wg_o9.xwl", wb_codec.dumps_designer(body))
     rc, out = _cli(["patch", p, "--ops", _ops("wg_o9.json", [
         {"op": "set", "path": ["children", 0, "configs", "text"], "value": "z"}])])
     got0 = None
     try:
-        got0 = xwl.parse_xwl(open(p, encoding="utf-8").read())
+        got0 = wb_codec.parse_xwl(open(p, encoding="utf-8").read())
     except Exception:  # noqa: BLE001
         got0 = None
     _need(rc == 0 and isinstance(got0, dict)
           and got0["children"][0]["configs"]["text"] == "z",
           "整数下标 0 未落到第一项 rc=%s" % rc)
 
-    p = write("wg_o10.xwl", xwl.dumps_designer(body))
+    p = write("wg_o10.xwl", wb_codec.dumps_designer(body))
     rc, out = _cli(["patch", p, "--ops", _ops("wg_o10.json", [
         {"op": "set", "path": ["children", 1, "configs", "text"], "value": "z"}])])
     got = None
     try:
-        got = xwl.parse_xwl(open(p, encoding="utf-8").read())
+        got = wb_codec.parse_xwl(open(p, encoding="utf-8").read())
     except Exception:  # noqa: BLE001
         got = None
     _need(rc == 0 and isinstance(got, dict)
@@ -612,31 +600,31 @@ def _check_write_gate_rest(tmp, node, failures, write, _cli, _ops, _bytes, _page
 
     raised = False
     try:
-        xwl.parse_xwl('{"a":1e999}')
+        wb_codec.parse_xwl('{"a":1e999}')
     except ValueError:
         raised = True
     _need(raised, "溢出字面量未抛")
 
     raised = False
     try:
-        xwl.parse_xwl('{"a":NaN}')
+        wb_codec.parse_xwl('{"a":NaN}')
     except ValueError:
         raised = True
     _need(raised, "NaN 字面量未抛")
 
     try:
-        xwl.dumps_designer({"a": float("inf")})
+        wb_codec.dumps_designer({"a": float("inf")})
         _need(False, "无穷大被序列化")
-    except xwl.XwlWriteError:
+    except wb_files.XwlWriteError:
         pass
 
     ok_rt = True
     for lit in ("1e308", "-0.0", "0.0", "12345678901234567890"):
         src = '{"a":%s}' % lit
         try:
-            a = xwl.parse_xwl(src)
-            dumped = xwl.dumps_designer(a)
-            b2 = xwl.parse_xwl(dumped)
+            a = wb_codec.parse_xwl(src)
+            dumped = wb_codec.dumps_designer(a)
+            b2 = wb_codec.parse_xwl(dumped)
         except Exception:  # noqa: BLE001
             ok_rt = False
             break
@@ -644,7 +632,7 @@ def _check_write_gate_rest(tmp, node, failures, write, _cli, _ops, _bytes, _page
             ok_rt = ok_rt and _math.copysign(1.0, a["a"]) < 0 and _math.copysign(1.0, b2["a"]) < 0
         else:
             ok_rt = ok_rt and a == b2
-        ok_rt = ok_rt and dumped == xwl.dumps_designer(b2)
+        ok_rt = ok_rt and dumped == wb_codec.dumps_designer(b2)
     _need(ok_rt, "有限值进出往返不一致")
 
     if node:
@@ -655,7 +643,7 @@ def _check_write_gate_rest(tmp, node, failures, write, _cli, _ops, _bytes, _page
         detail: dict = {}
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            prc = xwl.cmd_check(type("NS", (), {
+            prc = wb_check.cmd_check(type("NS", (), {
                 "files": [p], "node": node, "no_js": False, "no_itemid": True,
                 "checks": {6}, "js_detail": detail,
             })())
@@ -669,10 +657,10 @@ def _check_write_gate_rest(tmp, node, failures, write, _cli, _ops, _bytes, _page
             "a.b": {"c": {"events": {"click": "function("}}},
             "a": {"b": {"c": {"events": {"click": "function("}}}},
         }}
-        p2 = write("wg_post2.xwl", xwl.dumps_designer(clash))
+        p2 = write("wg_post2.xwl", wb_codec.dumps_designer(clash))
         detail2: dict = {}
         with contextlib.redirect_stdout(io.StringIO()):
-            xwl.cmd_check(type("NS", (), {
+            wb_check.cmd_check(type("NS", (), {
                 "files": [p2], "node": node, "no_js": False, "no_itemid": True,
                 "checks": {6}, "js_detail": detail2,
             })())
@@ -682,12 +670,10 @@ def _check_write_gate_rest(tmp, node, failures, write, _cli, _ops, _bytes, _page
               and "box.a.b.c#click#2 " in joined
               and "box.a.b.c#click#3 " in joined,
               "同渲染撞名未加后缀：%r" % (evs2,))
-        if REQUIRE_ALL:
-            _mark_sub(_SUBCHECKS, "js.write_post", "通过", "写后 JS 采集已执行")
+        _mark_sub(STATE["SUBCHECKS"], "js.write_post", "通过", "写后 JS 采集已执行")
     else:
         print("[note] 未执行 1 条（Node 不可用）：write_post_precondition-前置（--no-js 已写入）")
-        if REQUIRE_ALL:
-            _mark_sub(_SUBCHECKS, "js.write_post", "未完成", "Node 不可用，写后 JS 采集未跑")
+        _mark_sub(STATE["SUBCHECKS"], "js.write_post", "未完成", "Node 不可用，写后 JS 采集未跑")
 
     # 备份目录不可写：chmod 之后先探测，目录真写不进去才算环境成立。
     try:
@@ -720,7 +706,7 @@ def _check_write_gate_rest(tmp, node, failures, write, _cli, _ops, _bytes, _page
     if node:
         p = write("wg_g20.xwl", _page({"click": "function("}))
         before = _bytes(p)
-        real = xwl._js_verdicts
+        real = wb_js._js_verdicts
         seen = {"n": 0}
 
         def _err(node_exe, codes):
@@ -729,28 +715,26 @@ def _check_write_gate_rest(tmp, node, failures, write, _cli, _ops, _bytes, _page
                 return ["ok" for _c in codes]
             return ["error:injected node failure" for _c in codes]
 
-        xwl._js_verdicts = _err
+        wb_js._js_verdicts = _err
         buf = io.StringIO()
         try:
             with contextlib.redirect_stdout(buf):
-                rc = xwl.cmd_patch(type("NS", (), {
+                rc = wb_patch.cmd_patch(type("NS", (), {
                     "file": p, "ops": _ops("wg_g20.json", [
                         {"op": "set", "path": ["title"], "value": "after"}]),
                     "eol": "auto", "indent": 1, "dry_run": False, "backup": False,
                     "node": node, "no_js": False, "allow_new_key": False,
                 })())
         finally:
-            xwl._js_verdicts = real
+            wb_js._js_verdicts = real
         text = buf.getvalue()
         wrote = _bytes(p) != before
         _need(rc == 1 and wrote and "已写入" in text and "写后" in text and "未写入" not in text,
               "写后 node 故障未按已写入回报 rc=%s wrote=%s" % (rc, wrote))
-        if REQUIRE_ALL:
-            _mark_sub(_SUBCHECKS, "js.write_fault", "通过", "写后 node 故障断言已执行")
+        _mark_sub(STATE["SUBCHECKS"], "js.write_fault", "通过", "写后 node 故障断言已执行")
     else:
         print("[note] 未执行：Node 不可用")
-        if REQUIRE_ALL:
-            _mark_sub(_SUBCHECKS, "js.write_fault", "未完成", "Node 不可用，写后 node 故障断言未跑")
+        _mark_sub(STATE["SUBCHECKS"], "js.write_fault", "未完成", "Node 不可用，写后 node 故障断言未跑")
 
     p = write("wg_ro.xwl", _page())
     before = _bytes(p)
@@ -772,7 +756,7 @@ def _check_write_gate_rest(tmp, node, failures, write, _cli, _ops, _bytes, _page
 
     # 备份轮换失败：注入 os.rename 抛 PermissionError（errno 不能是 EEXIST、winerror 不能是 183，
     #   否则会被当成「撞名重试」）。这条**不依赖目录只读位**，任何平台都能跑。
-    real_rename = xwl.os.rename
+    real_rename = wb_files.os.rename
 
     def _deny(*_a, **_k):
         raise PermissionError(13, "Permission denied")
@@ -782,23 +766,23 @@ def _check_write_gate_rest(tmp, node, failures, write, _cli, _ops, _bytes, _page
         fh.write(b"OLD")
     before = _bytes(p)
     _ops_p = _ops("wg_bakfail.json", [{"op": "set", "path": ["title"], "value": "z"}])
-    xwl.os.rename = _deny
+    wb_files.os.rename = _deny
     try:
         _raised = False
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                xwl.cmd_patch(type("NS", (), {
+                wb_patch.cmd_patch(type("NS", (), {
                     "file": p, "ops": _ops_p, "eol": "auto", "indent": 1,
                     "dry_run": False, "backup": True, "node": None,
                     "no_js": True, "allow_new_key": False,
                 })())
-        except xwl.XwlWriteError:
+        except wb_files.XwlWriteError:
             _raised = True
         _buf2 = io.StringIO()
         with contextlib.redirect_stdout(_buf2):
-            _rc2 = xwl.main(["patch", p, "--backup", "--no-js", "--ops", _ops_p])
+            _rc2 = wb_cli.main(["patch", p, "--backup", "--no-js", "--ops", _ops_p])
     finally:
-        xwl.os.rename = real_rename
+        wb_files.os.rename = real_rename
     _txt2 = _buf2.getvalue()
     _need(_raised and _rc2 == 2 and _bytes(p) == before and "备份失败" in _txt2,
           "备份轮换失败未按 rc=2 拒绝（cmd_patch 抛出=%s rc=%s）" % (_raised, _rc2))

@@ -49,8 +49,8 @@ ALL_STATES = (STATE_PASS, STATE_MISSING, STATE_AMBIGUOUS, STATE_UNVERIFIED)
 # 读 .xwl（复用 xwl.py 的宽容读取：字面反斜杠+真实换行）
 # --------------------------------------------------------------------------- #
 def _load_obj(path):
-    import xwl  # scripts/xwl.py
-    _text, _has_bom, obj = xwl.load_xwl(path)
+    from wb_xwl import codec
+    _text, _has_bom, obj = codec.load_xwl(path)
     return obj
 
 
@@ -162,9 +162,9 @@ def derive_expected(task_dir):
             if isinstance(i, str) and i:
                 iids[i] = iids.get(i, 0) + 1
         dups = sorted(k for k, c in iids.items() if c > 1)
-        import xwl
-        slot_analyzer = getattr(xwl, "analyze_slots", None)
-        controls_path = xwl.discover_controls(os.path.join(task_dir, rel))
+        from wb_xwl import controls, slots
+        slot_analyzer = getattr(slots, "analyze_slots", None)
+        controls_path = controls.discover_controls(os.path.join(task_dir, rel))
         slot_rep = (slot_analyzer(obj, controls_path) if callable(slot_analyzer)
                     else {"occurrences": [], "issues": [], "unavailable": True})
         occurrences = slot_rep.get("occurrences") or []
@@ -350,8 +350,8 @@ def _selftest():
     import tempfile
 
     def _write_xwl(path, obj):
-        import xwl
-        text = xwl.dumps_designer(obj, 1, "\n")
+        from wb_xwl import codec
+        text = codec.dumps_designer(obj, 1, "\n")
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         with io.open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
@@ -434,8 +434,8 @@ def _selftest():
         # ── 正例：目标生成链上的跨父固定槽位为 PASS ──
         legal = os.path.join(tmp, "legal_slot_task")
         os.makedirs(legal, exist_ok=True)
-        import xwl
-        generated = xwl.skeleton_page("合法双 Grid")
+        from wb_xwl import codec, editing
+        generated = editing.skeleton_page("合法双 Grid")
         module = generated["children"][0]
         for grid_name, col_name in (("grid1", "col1"), ("grid2", "col2")):
             module["children"].append({
@@ -453,7 +453,7 @@ def _selftest():
                 ]})
         with open(os.path.join(legal, "generated.xwl"), "w",
                   encoding="utf-8", newline="") as fh:
-            fh.write(xwl.dumps_designer(generated, 1, "\n"))
+            fh.write(codec.dumps_designer(generated, 1, "\n"))
         r_legal = evaluate(legal)
         legal_items = [it for it in r_legal["items"] if it["kind"] == "itemid-unique"]
         if not legal_items or legal_items[0]["state"] != STATE_PASS:

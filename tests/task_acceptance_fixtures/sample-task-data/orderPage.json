@@ -1,0 +1,4 @@
+{
+  "filename": "orderPage.xwl",
+  "raw": "{\n \"hidden\": false,\n \"children\": [{\n  \"configs\": {\"itemId\": \"module\"},\n  \"expanded\": false,\n  \"children\": [],\n  \"type\": \"module\"\n }],\n \"roles\": {\"default\": 1},\n \"title\": \"订单页\",\n \"iconCls\": \"\",\n \"inframe\": false,\n \"pageLink\": \"orderQuery.xwl\"\n}"
+}
