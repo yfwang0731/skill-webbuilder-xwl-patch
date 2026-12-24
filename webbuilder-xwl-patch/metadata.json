@@ -3,7 +3,7 @@
   "name_en": "webbuilder-xwl-patch",
   "displayName": "webbuilder-xwl-patch",
   "author": "yfwang0731",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "schema_version": "1.0",
   "description": "WebBuilder（wb）平台 .xwl 定义文件的处理与安全编辑：结构级 patch（只给值 / 子树，工具按设计器自己的算法重建整份文件）+ 格式校验 + 相对 git 基线的压平检测。",
   "core_capabilities": [
@@ -164,6 +164,11 @@
     "references/workflow-notes.md": "evidence"
   },
   "update_history": [
+    {
+      "version": "2.0.1",
+      "date": "2026-12-24",
+      "summary": "结构守卫与文档指针收口（patch）：无新子命令或参数，对外能力、判定与退出码不变。静态结构守卫 tests/structure_guard.py 接入开发自检文档层，同步 contracts/registry.json 中的自检块注册源指针，修正 distribution.md、measured-data-criteria.md 与 workflow-notes-guards-maintenance.md 3 份参考文档以对齐 scripts/wb_xwl/ 包结构与拆分后的自检套件路径；CHANGELOG.md 既有的 1.9.1–1.8.4 共 5 段滚动归档删除随本版一并提交。"
+    },
     {
       "version": "2.0.0",
       "date": "2026-12-23",

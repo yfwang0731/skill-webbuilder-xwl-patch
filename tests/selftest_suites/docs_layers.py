@@ -410,6 +410,13 @@ def _fn_cap_check(doc_fail) -> None:
             "函数行数上限：%d 个函数超过 %d 行（%s）—— 该拆了，⛔ 别把上限调高"
             % (len(_cap_hit), _FN_CAP, "；".join(_cap_hit))
         )
+    try:
+        from tests import structure_guard as _structure_guard
+        _sg_errors = _structure_guard.check_structure(DEV_REPO_ROOT)
+    except Exception as _sg_exc:  # noqa: BLE001
+        doc_fail.append("静态结构守卫：structure_guard 加载或执行失败（%s）—— 报错，不算通过" % _sg_exc)
+    else:
+        doc_fail.extend(_sg_errors)
 
 @_cap
 def _docs_tail_scaffold(root: str, tmp: str, docs: dict, doc_fail: list[str], failures: list[str], _nogit_arms: list[str]) -> None:

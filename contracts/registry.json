@@ -196,10 +196,10 @@
       "order_type": "semantic",
       "derive": {
         "fn": "derive.blocks_registry_order",
-        "args": { "source": "skill/scripts/selftest.py:_blocks" }
+        "args": { "source": "skill/tests/runner/blocks.py:BLOCK_IDS" }
       },
       "consistency": [
-        "与 _blocks() 注册序逐项相等",
+        "与 BLOCK_IDS 注册序逐项相等",
         "每名份数不降"
       ],
       "negative_ids": ["baseline.registry_order", "baseline.deduction", "contract.semantic_order"]

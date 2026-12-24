@@ -11,7 +11,7 @@
 | **Agent Skills CLI**（`npx skills`） | 用支持 **Agent Skills** 规范的客户端（Codex / Cline / CodeBuddy 等） | 见下一节的五条命令 |
 | **手工拷目录** | 只要一台机器、不想引入 npm；**或客户端不在 CLI 的 agent 表里** | 把**技能运行面目录**（`webbuilder-xwl-patch/`）整个拷进客户端的 skill 目录（或 `git clone` 仓库后把该子目录作为 skill 目录） |
 
-目录本身就是通用布局（`SKILL.md` ＋ `references/` ＋ `examples/` ＋ `scripts/xwl.py`），
+目录本身就是通用布局（`SKILL.md` ＋ `references/` ＋ `examples/` ＋ `scripts/xwl.py` ＋ `scripts/wb_xwl/`），
 **没有平台专属封装**；两条渠道使用同一套技能内容，但 CLI 安装副本**可能不含 `metadata.json`** 等源码树文件，
 开发用的 `scripts/selftest.py`、`tests/` 也不在副本里（见 §五），不能无条件承诺逐文件相同。
 
@@ -59,7 +59,7 @@ export SKILL_ROOT="$HOME/.agents/skills/webbuilder-xwl-patch"
 python "$SKILL_ROOT/scripts/xwl.py" check "<业务工程>/wb/modules/<模块>/某页.xwl"
 ```
 
-- `<skill根>` ＝ **装好的那份 skill 目录**（`-a codex` 下即 `~/.agents/skills/webbuilder-xwl-patch`）；里面有 `SKILL.md`、`references/`、`examples/`、`scripts/xwl.py`。
+- `<skill根>` ＝ **装好的那份 skill 目录**（`-a codex` 下即 `~/.agents/skills/webbuilder-xwl-patch`）；里面有 `SKILL.md`、`references/`、`examples/`、`scripts/xwl.py`、`scripts/wb_xwl/`。
 - `<repo>` ＝ **源码树根**（git 仓库根，含 `webbuilder-xwl-patch/`、开发用的 `scripts/selftest.py` 与 `tests/`）—— 只用于开发自检（见 §五），**不是**安装目录，也不随安装副本分发。
 - 在**业务工程**里 `cd` 着跑、却只写**裸相对路径** ⇒ **找不到脚本**（本页把 `<skill根>` / `<repo>` 都写全了）。
 - 路径带空格或中文（Windows 上很常见）时**两侧都加引号**（变量用引号包住即可）：
@@ -80,7 +80,7 @@ python "$SKILL_ROOT/scripts/xwl.py" check "<业务工程>/wb/modules/<模块>/�
 - 卸载：`npx skills remove webbuilder-xwl-patch -g -y`；
 - 手工装的：删目录即可 —— 本 skill **不在系统任何位置留状态**（无缓存写、无注册表、无后台进程）；
 - **安装副本不含自检脚本**：`selftest.py`、`tests/` 只存在于**源码树**（`<repo>`），任何安装渠道（CLI／手工拷目录）都不分发它们 ⇒ 装完只承诺 §六 的运行面冒烟（`xwl.py check`），⛔ 不要在安装目录里找 `selftest.py` 或 `--list-blocks`。
-- **源码树自证**（仅开发／维护者）：在**源码树根**跑 `python <repo>/scripts/selftest.py`（内置样本、不需要业务工程；源码树须含 `webbuilder-xwl-patch/`（其中 `metadata.json` 等源码文件齐全）、`scripts/`、`tests/`；没有 `.git` 时加 `--allow-nogit`，并留意它打印的未执行守卫族清单）。
+- **源码树自证**（仅开发／维护者）：在**源码树根**跑 `python <repo>/scripts/selftest.py`（内置样本、不需要业务工程；源码树须含 `webbuilder-xwl-patch/`（含 `metadata.json`、`scripts/xwl.py` 与 `scripts/wb_xwl/` 等源码文件齐全）、`scripts/`、`tests/`；没有 `.git` 时加 `--allow-nogit`，并留意它打印的未执行守卫族清单）。
 - **CLI 安装渠道**只承诺第六节的运行面冒烟三件：照 `examples` 生成一页、`xwl.py check`、`--help`；副本可能不含 `metadata.json` 等源码树文件，不承诺能跑完整 `selftest`。
 
 ## 六、装完先做这三步
@@ -93,24 +93,23 @@ python "$SKILL_ROOT/scripts/xwl.py" check "<业务工程>/wb/modules/<模块>/�
 
 > 自检脚本不在安装副本里：装完**不要**找 `selftest.py` / `--list-blocks` —— 那是源码树的东西（见 §五）。
 
-## 七、如何确认程序完整（`xwl.py` 是不是"残缺"）
+## 七、如何确认程序完整（入口与 `wb_xwl` 包是否齐备）
 
-核心程序就是一个文件：`scripts/xwl.py`。它是**纯标准库、零第三方依赖**的单文件脚本 ——
-整个工具的全部子命令都在这一个文件里，**没有拆成包、也没有别的同层 `.py` 需要一起读**。
-所以"文件看起来很长"是正常的：**长度 ≠ 残缺**，判断完整性只看下面几条**读文件时就能自证**的依据：
+运行程序由启动入口 `scripts/xwl.py` 与同级实现包 `scripts/wb_xwl/` 共同组成，全部为**纯标准库、零第三方依赖**。
+`scripts/xwl.py` 只负责定位并转交 `wb_xwl.cli`，各子命令实现分布在 `scripts/wb_xwl/*.py` 中；缺少 `scripts/wb_xwl/__init__.py` 时入口会直接报 `[FAIL] 安装不完整` 并返回退出码 2。判断完整性只看下面几条**当场可复算**的依据：
 
-- **文件以 shebang 起头**：第一行是 `#!/usr/bin/env python3`（其后是 `# -*- coding: utf-8 -*-` 与模块 docstring）；
-- **入口在文件末尾**：最后以 `if __name__ == "__main__":` 收尾 —— 见到它，说明主函数与入口都在这一份里，没有外挂入口文件；
+- **入口文件齐备**：`scripts/xwl.py` 以 `#!/usr/bin/env python3` 起头，末尾含 `if __name__ == "__main__":`，并校验 `wb_xwl/__init__.py` 后调用 `wb_xwl.cli.main`；
+- **实现包目录齐备**：`scripts/wb_xwl/` 目录下包含 `__init__.py`、`cli.py` 及其他 `.py` 子模块文件，无包外第三方依赖；
 - **子命令全靠 argparse**：运行 `python "$SKILL_ROOT/scripts/xwl.py" --help`，能列出全部 **15 个**子命令
   （`check` `edit` `patch` `params` `paths` `new` `folders` `itemids` `sqlrefs` `diffguard` `schema` `dump` `expand` `sql` `events`）即说明命令表完整；
-- **能编译**：用内存编译检查，不生成 `__pycache__`：
+- **入口与包内全部模块都能编译**：用内存编译检查，不生成 `__pycache__`：
 
   ```bash
-  python -c "from pathlib import Path;p=Path(r'<SKILL_ROOT>/scripts/xwl.py');compile(p.read_bytes(),str(p),'exec')"
+  python -B -c "from pathlib import Path;s=Path(r'<SKILL_ROOT>/scripts');ps=[s/'xwl.py']+sorted((s/'wb_xwl').glob('*.py'));assert len(ps)>1;[compile(p.read_bytes(),str(p),'exec') for p in ps]"
   ```
 
   无报错（rc=0）即说明语法层完整、可被解释器加载；检查前后安装目录成员集合与源文件字节应不变。
 - **能跑通一次冒烟**：按 §六 生成一页 + `check`，得到 `ALL OK` 即说明运行面完整。
 
 > 这几条都是**当场可复算**的，不依赖任何随版本漂移的体量数字。本 skill **不提供** `--version` 子命令，
-> 也不另外提供 `__main__.py` 或包装入口 —— 认准 `scripts/xwl.py` 这一个文件即可。
+> 也不另外提供包装入口 —— 认准 `scripts/xwl.py` 入口与同级 `scripts/wb_xwl/` 包即可。

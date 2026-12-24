@@ -2,7 +2,7 @@
 name: webbuilder-xwl-patch
 slug: skill-webbuilder-xwl-patch
 displayName: webbuilder-xwl-patch
-version: 2.0.0
+version: 2.0.1
 license: MIT
 metadata:
   category: development-tools
