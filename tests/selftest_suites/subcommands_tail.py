@@ -343,6 +343,47 @@ _GUARD11_FIXTURE = {"children": [
      "events": {}},
 ]}
 
+def _schema_conflict_cand_paths(text):
+    """只从冲突输出的候选行（strip 后 "- " 开头且以 controls.json 结尾）解析规范绝对路径列表。"""
+    cands = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("- ") and stripped[2:].strip().endswith("controls.json"):
+            cands.append(os.path.normpath(os.path.abspath(stripped[2:].strip())))
+    return cands
+
+
+def _schema_multi_conflict_check(root, label, create_order, write_controls, run_cli):
+    """构造指定创建顺序的双候选冲突夹具，校验候选完整路径 sorted 顺序与既有冲突契约。"""
+    fail = []
+    os.makedirs(root, exist_ok=True)
+    for name in create_order:
+        write_controls(os.path.join(root, name, "wb", "system", "controls.json"))
+    expected = [
+        os.path.normpath(os.path.abspath(
+            os.path.join(root, name, "wb", "system", "controls.json")))
+        for name in ("aa", "zz")
+    ]
+    r1, o1, e1 = run_cli(["schema", "button", "--json"], root)
+    r2, o2, e2 = run_cli(["schema", "button", "--json"], root)
+    both = o1 + e1
+    got = _schema_conflict_cand_paths(both)
+    if r1 != 2 or r2 != 2:
+        fail.append("%s 多 webapp 冲突应 rc=2，实得 %s/%s" % (label, r1, r2))
+    if got != expected:
+        fail.append("%s 多 webapp 候选完整路径或顺序不符（got=%r expected=%r，aa 应在 zz 前）：%s"
+                    % (label, got, expected, both[:300]))
+    if "拒绝猜测" not in both and "不猜" not in both:
+        fail.append("%s 多 webapp 冲突未声明拒绝猜测：%s" % (label, both[:300]))
+    if (o1, e1) != (o2, e2):
+        fail.append("%s 多 webapp 冲突输出不确定" % label)
+    rc, _out, err = run_cli(["schema", "button", "--controls", expected[0], "--json"], root)
+    if rc != 0 or "自动定位" in err:
+        fail.append("%s 冲突 cwd 下显式 --controls 应 rc=0 且零提示（rc=%s err=%r）"
+                    % (label, rc, err))
+    return fail
+
+
 def _schema_autodetect_cases(tmp):
     """UX02 `schema` 独立自动探测 / 多 webapp 冲突 / 预算 / `_obs_root` 保护 / bc12 裸 Namespace 兼容。"""
     fail = []
@@ -450,29 +491,16 @@ def _schema_autodetect_cases(tmp):
                     % (rc, out[:160], err[:160]))
 
     # 6) 多 webapp 冲突：即使内容哈希相同也 rc=2 列候选、sorted 确定性顺序
-    multi = os.path.join(tmp, "sa_multi")
-    _write_controls(os.path.join(multi, "zz", "wb", "system", "controls.json"))
-    _write_controls(os.path.join(multi, "aa", "wb", "system", "controls.json"))
-    os.makedirs(multi, exist_ok=True)
-    r1, o1, e1 = _run_cli_cwd(["schema", "button", "--json"], multi)
-    r2, o2, e2 = _run_cli_cwd(["schema", "button", "--json"], multi)
-    both = o1 + e1
-    if r1 != 2 or r2 != 2:
-        fail.append("多 webapp 冲突应 rc=2，实得 %s/%s" % (r1, r2))
-    if "aa" + os.sep not in both or "zz" + os.sep not in both:
-        fail.append("多 webapp 冲突未列出全部候选：%s" % both[:300])
-    if both.find("aa" + os.sep) > both.find("zz" + os.sep):
-        fail.append("多 webapp 候选顺序未按 sorted 目录名（aa 应在 zz 前）：%s" % both[:300])
-    if "拒绝猜测" not in both and "不猜" not in both:
-        fail.append("多 webapp 冲突未声明拒绝猜测：%s" % both[:300])
-    if (o1, e1) != (o2, e2):
-        fail.append("多 webapp 冲突输出不确定")
-    # 显式 --controls 在冲突 cwd 下仍成功且无自动定位提示
-    rc, out, err = _run_cli_cwd(
-        ["schema", "button", "--controls", os.path.join(multi, "aa", "wb", "system", "controls.json"),
-         "--json"], multi)
-    if rc != 0 or "自动定位" in err:
-        fail.append("冲突 cwd 下显式 --controls 应 rc=0 且零提示（rc=%s err=%r）" % (rc, err))
+    fail.extend(_schema_multi_conflict_check(
+        os.path.join(tmp, "sa_multi"), "sa_multi", ("zz", "aa"), _write_controls, _run_cli_cwd))
+    # 6b) 固定父目录以 aa / zz 结尾（不依赖随机 tmp 后缀）× 正/逆候选创建顺序
+    for suffix in ("aa", "zz"):
+        for tag, order in (("fwd", ("aa", "zz")), ("rev", ("zz", "aa"))):
+            label = "sa_fixed_%s_%s" % (tag, suffix)
+            fixed_parent = os.path.join(tmp, label)
+            assert os.path.basename(fixed_parent).endswith(suffix)
+            fail.extend(_schema_multi_conflict_check(
+                fixed_parent, label, order, _write_controls, _run_cli_cwd))
 
     # 7) 目录遍历预算：默认 2000 / 深度 5；超预算 rc=2 提示显式 --controls
     if (getattr(wb_controls, "_SCHEMA_DIR_BUDGET", None) != 2000
